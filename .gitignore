@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+/config/
+/shots/
+*.db
+*.db-journal
+config.json
+library.json
+.env

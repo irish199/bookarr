@@ -1,0 +1,1148 @@
+"""Bookarr: Seerr-style requests + Sonarr-style monitoring for audiobooks and ebooks."""
+import collections
+import re
+import datetime
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+import traceback
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import catalog
+import config
+import core
+import plexauth
+from version import VERSION
+
+PORT = int(os.environ.get("PORT", "8767"))
+SESSION_DAYS = 30
+MAX_BODY = 256 * 1024
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
+auth_hits = collections.defaultdict(list)
+PAGE = Path(__file__).with_name("index.html")
+STATIC = Path(__file__).with_name("static")
+def AUTO_SCORE(): return float(config.get("rules.auto_score"))
+def REVIEW_SCORE(): return float(config.get("rules.review_score"))
+def RETRY_WANTED(): return float(config.get("rules.retry_hours")) * 3600
+KEEPALIVE = 3600
+MONITOR_EVERY = 6 * 3600
+DISCOVER_EVERY = 6 * 3600
+ACTIVE = ("searching", "ready", "downloading", "importing")
+KINDS = ("audiobook", "ebook")
+
+db_lock = threading.Lock()
+db = sqlite3.connect(core.CONFIG_DIR / "bookarr.db", check_same_thread=False)
+db.row_factory = sqlite3.Row
+db.executescript("""
+CREATE TABLE IF NOT EXISTS requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, asin TEXT, region TEXT,
+    title TEXT NOT NULL, subtitle TEXT, author TEXT NOT NULL, narrator TEXT, series TEXT, series_seq TEXT,
+    minutes INTEGER, abridged INTEGER DEFAULT 0, cover TEXT, year TEXT,
+    status TEXT NOT NULL, detail TEXT, candidates TEXT, tid INTEGER, torrent_title TEXT, hash TEXT,
+    progress REAL DEFAULT 0, rel TEXT, abs_id TEXT, next_try REAL DEFAULT 0, requested_by TEXT,
+    created REAL NOT NULL, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, plex_id TEXT UNIQUE, username TEXT,
+    thumb TEXT, admin INTEGER DEFAULT 0, auto_approve INTEGER DEFAULT 0, created REAL);
+CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER, created REAL);
+CREATE TABLE IF NOT EXISTS monitors (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, key TEXT, name TEXT,
+    kinds TEXT, user_id INTEGER, created REAL, last_check REAL DEFAULT 0, UNIQUE(type, key));
+CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER, title TEXT,
+    kind TEXT, event TEXT, detail TEXT, at REAL);
+CREATE TABLE IF NOT EXISTS blocklist (tid INTEGER PRIMARY KEY, title TEXT, reason TEXT, at REAL);
+""")
+for col, decl in (("user_id", "INTEGER"), ("series_asin", "TEXT"), ("release", "TEXT"),
+                  ("torrent_narrators", "TEXT")):
+    try:
+        db.execute(f"ALTER TABLE requests ADD COLUMN {col} {decl}")
+    except sqlite3.OperationalError:
+        pass
+for col, decl in (("perms", "TEXT"), ("quota_limit", "INTEGER DEFAULT 0"), ("quota_days", "INTEGER DEFAULT 7"),
+                  ("password_hash", "TEXT"), ("local", "INTEGER DEFAULT 0")):
+    try:
+        db.execute(f"ALTER TABLE users ADD COLUMN {col} {decl}")
+    except sqlite3.OperationalError:
+        pass
+# old single auto-approve flag -> new permission list
+for row in db.execute("SELECT id, auto_approve FROM users WHERE perms IS NULL").fetchall():
+    p = ["request"] + (["auto_audiobook", "auto_ebook"] if row[1] else [])
+    db.execute("UPDATE users SET perms=? WHERE id=?", (json.dumps(p), row[0]))
+db.commit()
+
+PERMS = {"request": "Request books", "auto_audiobook": "Auto-approve audiobooks", "auto_ebook": "Auto-approve ebooks",
+         "manage": "Manage requests", "monitor": "Monitor series and authors"}
+DEFAULT_PERMS = ["request"]
+
+
+def perms_of(user):
+    if not user:
+        return set()
+    if user.get("admin"):
+        return set(PERMS) | {"admin"}
+    try:
+        return set(json.loads(user.get("perms") or "[]"))
+    except ValueError:
+        return set()
+
+
+def can(user, perm):
+    p = perms_of(user)
+    return "admin" in p or perm in p
+
+
+log_lines = collections.deque(maxlen=300)
+state = {"mam": {}, "keepalive": {}, "qbit": "", "last_keepalive": 0, "last_user": 0}
+VIP_DEFAULTS = config.DEFAULTS["vip"]
+VIP_MIN_RATIO = 2.0   # MAM won't sell VIP below this ratio
+
+
+def vip_settings():
+    return dict(config.get("vip")) | {"vip_last_attempt": config.get("state.vip_last_attempt", 0)}
+
+
+def account_event(event, detail):
+    q("INSERT INTO history (request_id, title, kind, event, detail, at) VALUES (NULL,'MyAnonamouse account','account',?,?,?)",
+      event, detail[:300], time.time())
+
+
+def try_buy_upload(reason, gib=50):
+    """One attempt per 24h, only above the points floor."""
+    vs = vip_settings()
+    if time.time() - config.get("state.upload_last_attempt", 0) < 86400:
+        log(f"Upload purchase skipped ({reason}): already tried in the last 24 hours")
+        return False
+    u = core.mam_user()
+    if (u.get("seedbonus") or 0) < vs["points_floor"]:
+        log(f"Upload purchase skipped ({reason}): points below your floor")
+        return False
+    config.update({"state": {"upload_last_attempt": time.time()}})
+    try:
+        res = core.mam_buy_upload(gib)
+    except Exception as e:
+        log(f"Upload purchase failed ({reason}): {e}"); account_event("failed", str(e)); return False
+    state["mam"] = core.mam_user()
+    log(f"Bought {gib} GiB upload credit ({reason}): ratio now {state['mam'].get('ratio')}")
+    account_event("imported", f"Bought {gib} GiB upload credit ({reason}). Ratio now {state['mam'].get('ratio')}")
+    return True
+
+
+def try_buy_vip(reason):
+    """One attempt per 24h, only above the points floor. Returns True if VIP is now active."""
+    vs = vip_settings()
+    if time.time() - vs["vip_last_attempt"] < 86400:
+        log(f"VIP purchase skipped ({reason}): already tried in the last 24 hours")
+        return False
+    u = core.mam_user()
+    if (u.get("seedbonus") or 0) < vs["points_floor"]:
+        log(f"VIP purchase skipped ({reason}): {u.get('seedbonus')} points is below your floor of {vs['points_floor']}")
+        return False
+    ratio = core.mam_ratio(u)
+    if ratio is not None and ratio < VIP_MIN_RATIO:
+        log(f"VIP needs a ratio of {VIP_MIN_RATIO}; yours is {ratio}. Buying upload credit first.")
+        if not try_buy_upload(f"ratio {ratio} is too low to buy VIP"):
+            return False
+        u = core.mam_user()
+        if (core.mam_ratio(u) or 0) < VIP_MIN_RATIO or (u.get("seedbonus") or 0) < vs["points_floor"]:
+            log("VIP purchase skipped: ratio still too low or points below floor after buying upload")
+            return False
+    config.update({"state": {"vip_last_attempt": time.time()}})
+    try:
+        res = core.mam_buy_vip()
+    except Exception as e:
+        log(f"VIP purchase failed ({reason}): {e}")
+        q("INSERT INTO history (request_id, title, kind, event, detail, at) VALUES (NULL,'MyAnonamouse VIP','account','failed',?,?)", str(e)[:300], time.time())
+        return False
+    state["mam"] = core.mam_user()
+    log(f"Bought VIP ({reason}): {json.dumps(res)[:200]} · now until {state['mam'].get('vip_until')}")
+    q("INSERT INTO history (request_id, title, kind, event, detail, at) VALUES (NULL,'MyAnonamouse VIP','account','imported',?,?)",
+      f"Bought VIP with bonus points ({reason}). VIP until {state['mam'].get('vip_until')}", time.time())
+    return True
+lib = {"built": 0, "own": {}, "authors": [], "series": [], "discover": {}, "recent": [], "building": False}
+lib_lock = threading.Lock()
+
+
+def log(msg):
+    log_lines.append(f"{time.strftime('%d %b %H:%M:%S')} {msg}")
+    print(msg, flush=True)
+
+
+def q(sql, *params):
+    with db_lock:
+        cur = db.execute(sql, params)
+        rows = cur.fetchall()
+        db.commit()
+    return [dict(r) for r in rows]
+
+
+def upd(rid, **kw):
+    kw["updated"] = time.time()
+    q(f"UPDATE requests SET {', '.join(k + '=?' for k in kw)} WHERE id=?", *kw.values(), rid)
+
+
+def hist(r, event, detail=""):
+    q("INSERT INTO history (request_id, title, kind, event, detail, at) VALUES (?,?,?,?,?,?)",
+      r["id"], r["title"], r["kind"], event, detail, time.time())
+
+
+# ---------------------------------------------------------------- library index (from Audiobookshelf)
+
+def build_library():
+    """Ownership, library authors/series and the Discover rows. Runs in the background."""
+    if lib["building"]:
+        return
+    lib["building"] = True
+    try:
+        own = {}
+        for kind in KINDS:
+            asins, pairs, items = set(), [], []
+            try:
+                items = core.abs_items(kind)
+            except Exception as e:
+                log(f"library {kind}: {e}")
+            for it in items:
+                md = it["media"]["metadata"]
+                if md.get("asin"):
+                    asins.add(md["asin"])
+                pairs.append((core.norm(md.get("title")), core.norm(md.get("authorName"))))
+            slim = [{"id": it["id"], "addedAt": it.get("addedAt"), "media": {"metadata": {
+                        k: it["media"]["metadata"].get(k) for k in ("asin", "title", "authorName")}}} for it in items]
+            own[kind] = {"asins": asins, "pairs": pairs, "items": slim}
+        lib["own"] = own
+        recent = sorted(own["audiobook"]["items"] + own["ebook"]["items"], key=lambda i: -(i.get("addedAt") or 0))[:20]
+        lib["recent"] = [{"abs_id": i["id"], "asin": i["media"]["metadata"].get("asin") or "",
+                          "title": i["media"]["metadata"].get("title") or "", "author": i["media"]["metadata"].get("authorName") or "",
+                          "cover": f"/img/cover/{i['id']}", "kind": "ebook" if i in own["ebook"]["items"] else "audiobook",
+                          "own_audiobook": i in own["audiobook"]["items"], "own_ebook": i in own["ebook"]["items"]}
+                         for i in recent]
+        # authors from Audiobookshelf (with photos)
+        try:
+            libid = config.get("audiobookshelf.library_audiobook")
+            authors = core.abs_call("GET", f"/api/libraries/{libid}/authors")["authors"]
+            lib["authors"] = sorted(({"id": a["id"], "name": a["name"], "books": a["numBooks"],
+                                      "image": bool(a.get("imagePath"))} for a in authors if a["numBooks"]),
+                                    key=lambda a: a["name"].lower())
+        except Exception as e:
+            log(f"authors: {e}")
+        # series: find Audible series for books we own
+        owned_books = catalog.products(list(own["audiobook"]["asins"]))
+        lib["positions"] = positions(owned_books.values())
+        ebook_books = catalog.products(list(own["ebook"]["asins"]))
+        lib["ebook_positions"] = positions(ebook_books.values())
+        series_asins = collections.Counter(b["series_asin"] for b in owned_books.values() if b.get("series_asin"))
+        series_rows, missing_rows = [], []
+        for sa in series_asins:
+            try:
+                s = catalog.series(sa)
+            except Exception:
+                continue
+            books = annotate(s["books"])
+            have = [b for b in books if b["own_audiobook"]]
+            miss = [b for b in books if not b["own_audiobook"] and released(b) and not EXTRA.search(b["title"])]
+            series_rows.append({"asin": sa, "title": s["title"], "total": len(books), "have": len(have),
+                                "cover": (have or books or [{}])[0].get("cover", ""),
+                                "author": (have or books or [{}])[0].get("author", "")})
+            if miss:
+                nxt = miss[0]
+                nxt["why"] = f"{s['title']} #{nxt['series_seq']}" if nxt.get("series_seq") else s["title"]
+                missing_rows.append(nxt)
+        # Audible keeps separate UK and US series pages, plus "(abridged)" and "(Narrated by ...)" variants.
+        merged = {}
+        for row in series_rows:
+            if re.search(r"\(abridged\)", row["title"], re.I):
+                continue
+            key = series_key(re.sub(r"\(.*?\)", "", row["title"]))
+            cur = merged.get(key)
+            if not cur or (row["have"], row["total"]) > (cur["have"], cur["total"]):
+                merged[key] = dict(row, title=re.sub(r"\s*\(.*?\)\s*$", "", row["title"]).strip() or row["title"])
+        lib["series"] = sorted(merged.values(), key=lambda s: s["title"].lower())
+        # new and upcoming from authors you have
+        top = sorted(lib["authors"], key=lambda a: -a["books"])[:40]
+        cutoff = (datetime.date.today() - datetime.timedelta(days=365)).isoformat()
+        fresh = []
+        for a in top:
+            try:
+                for b in catalog.author_books(a["name"])[:12]:
+                    if b["release"] >= cutoff:
+                        fresh.append(b)
+            except Exception:
+                continue
+        fresh.sort(key=lambda b: b["release"], reverse=True)
+        try:
+            popular = catalog.bestsellers()
+        except Exception:
+            popular = []
+        seen_next, uniq = set(), []
+        for b in missing_rows:
+            k = (core.norm(b["title"]), core.norm(b["author"]))
+            if k not in seen_next and not re.search(r"\(abridged\)", b.get("why", ""), re.I):
+                seen_next.add(k); uniq.append(b)
+        missing_rows = uniq
+        lib["discover"] = {"missing": missing_rows[:40],
+                           "upcoming": [b for b in fresh if not released(b)][:30],
+                           "new": [b for b in fresh if released(b)][:30],
+                           "popular": popular}
+        lib["built"] = time.time()
+        lib["refresh_due"] = False
+        save_library()
+        log(f"library index built: {len(series_rows)} series, {len(lib['authors'])} authors")
+    finally:
+        lib["building"] = False
+
+
+EXTRA = __import__("re").compile(r"omnibus|box ?set|books? \d+\s*[-–]\s*\d+|prologue|excerpt|sampler|preview|\(\s*\w+ \d+\s*-\s*\d+\s*\)", __import__("re").I)
+
+
+LIB_FILE = core.CONFIG_DIR / "library.json"
+LIB_KEYS = ("built", "own", "authors", "series", "discover", "recent", "positions", "ebook_positions")
+
+
+def save_library():
+    data = {k: lib.get(k) for k in LIB_KEYS}
+    for kind in data["own"] or {}:
+        data["own"][kind] = dict(data["own"][kind], asins=sorted(data["own"][kind]["asins"]))
+    for k in ("positions", "ebook_positions"):
+        data[k] = [list(x) for x in (data.get(k) or [])]
+    tmp = LIB_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(LIB_FILE)
+
+
+def load_library():
+    """Show the last index straight away after a restart; a fresh one is built in the background."""
+    try:
+        data = json.loads(LIB_FILE.read_text())
+    except (OSError, ValueError):
+        return
+    for kind in data.get("own") or {}:
+        data["own"][kind]["asins"] = set(data["own"][kind]["asins"])
+        data["own"][kind]["pairs"] = [tuple(p) for p in data["own"][kind]["pairs"]]
+    for k in ("positions", "ebook_positions"):
+        data[k] = {tuple(x) for x in (data.get(k) or [])}
+    lib.update(data)
+    log(f"loaded saved library index from {time.strftime('%d %b %H:%M', time.localtime(lib['built']))}")
+
+
+def released(b):
+    return not b.get("release") or b["release"] <= datetime.date.today().isoformat()
+
+
+def series_key(title):
+    t = core.norm(title)
+    for w in ("the ", "series", "saga", "novels", "books"):
+        t = t.replace(w, " ")
+    return " ".join(t.split())
+
+
+def positions(books):
+    """(series asin, number) and (series name, number) for every book we own; series ASINs differ between stores."""
+    out = set()
+    for b in books:
+        for sa, seq, title in (b.get("series_all") or []):
+            if seq:
+                out.add((sa, seq))
+                out.add((series_key(title), seq))
+    return out
+
+
+def owns(kind, b):
+    o = lib["own"].get(kind)
+    if not o:
+        return False
+    if b["asin"] in o["asins"]:
+        return True
+    pos = lib.get("positions" if kind == "audiobook" else "ebook_positions") or set()
+    for sa, seq, title in (b.get("series_all") or []):
+        if seq and ((sa, seq) in pos or (series_key(title), seq) in pos):
+            return True
+    t, a = core.norm(b["title"]), core.norm(b["author"])
+    last = a.split(" ")[-1] if a else ""
+    if not last:
+        return False
+    for pt, pa in o["pairs"]:
+        if last not in pa or not pt:
+            continue
+        if pt == t or (min(len(pt), len(t)) >= 8 and (pt in t or t in pt)):
+            return True
+        if len(t) >= 8 and __import__("difflib").SequenceMatcher(None, pt, t).ratio() >= 0.92:
+            return True
+    return False
+
+
+def abs_item(kind, b):
+    o = lib["own"].get(kind)
+    if not o:
+        return None
+    t = core.norm(b["title"])
+    for it in o["items"]:
+        md = it["media"]["metadata"]
+        if md.get("asin") == b["asin"] or (core.norm(md.get("title")) == t and core.norm(b["author"]).split(" ")[-1] in core.norm(md.get("authorName"))):
+            return it["id"]
+    return None
+
+
+def abs_link(iid):
+    base = config.get("audiobookshelf.public_url") or config.get("audiobookshelf.url") or ""
+    return base.rstrip("/") + f"/audiobookshelf/item/{iid}" if iid and base else ""
+
+
+def recent_requests(limit=12):
+    return q("""SELECT r.id, r.asin, r.kind, r.title, r.author, r.cover, r.year, r.status, r.created, r.requested_by,
+                u.thumb AS user_thumb FROM requests r LEFT JOIN users u ON u.id=r.user_id
+                WHERE r.status NOT IN ('cancelled') ORDER BY r.id DESC LIMIT ?""", limit)
+
+
+def annotate(books):
+    reqs = {(r["asin"], r["kind"]): r["status"]
+            for r in q("SELECT asin, kind, status FROM requests WHERE status NOT IN ('cancelled','declined')")}
+    out = []
+    for b in books:
+        b = dict(b)
+        for kind in KINDS:
+            b["own_" + kind] = owns(kind, b)
+            b["req_" + kind] = reqs.get((b["asin"], kind), "")
+        out.append(b)
+    return out
+
+
+# ---------------------------------------------------------------- requests
+
+def add_request(book, kind, user, by_monitor=False, force=False):
+    if kind not in KINDS or (kind == "ebook" and not config.get("audiobookshelf.library_ebook")):
+        return None
+    if q("SELECT id FROM requests WHERE asin=? AND kind=? AND status NOT IN ('cancelled','failed','declined')",
+         book["asin"], kind):
+        return None
+    if owns(kind, book) and not force:
+        return None
+    if not by_monitor:
+        if not can(user, "request"):
+            raise PermissionError("You don't have permission to request books.")
+        limit, days = int(user.get("quota_limit") or 0), int(user.get("quota_days") or 7)
+        if limit and not user.get("admin"):
+            used = q("SELECT count(*) AS n FROM requests WHERE user_id=? AND created>? AND status NOT IN ('declined','cancelled')",
+                     user["id"], time.time() - days * 86400)[0]["n"]
+            if used >= limit:
+                raise PermissionError(f"You've reached your limit of {limit} requests per {days} days.")
+    approved = by_monitor or can(user, "auto_" + kind)
+    if not approved:
+        status, detail = "pending", "Waiting for approval"
+    elif not released(book):
+        status, detail = "upcoming", f"Comes out {book['release']}"
+    else:
+        status, detail = "searching", "Looking on MyAnonamouse"
+    now = time.time()
+    if by_monitor:
+        who = f"Monitor ({user['username']})" if user else "Monitor"
+    else:
+        who = (user or {}).get("username", "")
+    q("""INSERT INTO requests (kind, asin, region, title, subtitle, author, narrator, series, series_seq, series_asin,
+         minutes, abridged, cover, year, release, status, detail, requested_by, user_id, created, updated)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+      kind, book["asin"], book.get("region") or core.region(), book["title"], book.get("subtitle"), book["author"],
+      book.get("narrator"), book.get("series"), book.get("series_seq"), book.get("series_asin"),
+      book.get("minutes"), int(bool(book.get("abridged"))), book.get("cover"), book.get("year"),
+      book.get("release"), status, detail, who, (user or {}).get("id"), now, now)
+    rid = q("SELECT max(id) AS i FROM requests")[0]["i"]
+    r = q("SELECT * FROM requests WHERE id=?", rid)[0]
+    hist(r, "requested", f"by {who or 'someone'}")
+    log(f"request #{rid}: {book['title']} ({kind}) by {who}")
+    return rid
+
+
+# ---------------------------------------------------------------- worker steps
+
+def blocked():
+    return {r["tid"] for r in q("SELECT tid FROM blocklist")}
+
+
+def step_search(r):
+    ranked = [c for c in core.rank(r["kind"], dict(r), core.mam_search(r["kind"], dict(r))) if c["tid"] not in blocked()]
+    # VIP torrents are freeleech for VIP members (anyone can download them). If VIP has lapsed and the best
+    # copy is a VIP release, buy VIP first when allowed so it doesn't cost ratio.
+    if ranked and ranked[0]["vip"] and ranked[0]["score"] >= AUTO_SCORE() and not ranked[0]["free"]:
+        is_vip, _ = core.vip_active(state["mam"] or core.mam_user())
+        if not is_vip and vip_settings()["vip_on_demand"]:
+            try_buy_vip(f"best copy of {r['title']} is a VIP release")
+    cands = [c for c in ranked if c["score"] >= REVIEW_SCORE()][:12]
+    best = ranked[0] if ranked else None
+    if best and best["score"] >= AUTO_SCORE():
+        upd(r["id"], status="ready", tid=best["tid"], torrent_title=best["title"], candidates=json.dumps(cands),
+            torrent_narrators=", ".join(best["narrators"]),
+            detail=f"Picked: {best['title']} ({best['filetype']}, {best['size']}, score {best['score']})")
+        hist(r, "found", f"{best['title']} · {best['filetype']} · {best['size']}")
+    elif cands and config.get("rules.clear_match") and core.clear_winner(r["kind"], dict(r), ranked)[0]:
+        best, why = core.clear_winner(r["kind"], dict(r), ranked)
+        upd(r["id"], status="ready", tid=best["tid"], torrent_title=best["title"], candidates=json.dumps(cands),
+            torrent_narrators=", ".join(best["narrators"]),
+            detail=f"Picked: {best['title']} ({best['filetype']}, {best['size']}) · {why}")
+        hist(r, "found", f"{best['title']} · {why}")
+        log(f"#{r['id']} {r['title']}: auto-picked by clear-match rule ({why})")
+    elif cands:
+        why_not = core.clear_winner(r["kind"], dict(r), ranked)[1]
+        upd(r["id"], status="review", candidates=json.dumps(cands), detail=f"{len(cands)} possible matches, none certain ({why_not})")
+        hist(r, "needs review", f"{len(cands)} candidates · {why_not}")
+    else:
+        upd(r["id"], status="wanted", candidates="[]", next_try=time.time() + RETRY_WANTED(),
+            detail="Not on MyAnonamouse yet. Checking every 6 hours.")
+
+
+def step_download(r, qb):
+    try:
+        u = core.mam_user()
+        state["mam"] = u
+        if u.get("unsat") is not None and u.get("unsat_limit") and u["unsat"] >= u["unsat_limit"] - int(config.get("rules.unsat_margin")):
+            upd(r["id"], status="waiting", next_try=time.time() + 1800,
+                detail=f"At MAM's unsatisfied limit ({u['unsat']}/{u['unsat_limit']})")
+            return
+    except Exception as e:
+        log(f"MAM stats unavailable: {e}")
+    cand = next((c for c in json.loads(r.get("candidates") or "[]") if c["tid"] == r["tid"]), {})
+    wedge = False
+    if vip_settings()["use_wedges"] and cand and not cand.get("free"):
+        is_vip, _ = core.vip_active(state["mam"] or {})
+        wedge = not (cand.get("vip") and is_vip)      # VIP torrents are already free for VIPs: don't waste a wedge
+    torrent = core.mam_torrent(r["tid"], wedge=wedge)
+    if wedge:
+        hist(r, "wedge", "Used a freeleech wedge on this download")
+        log(f"#{r['id']} {r['title']}: used a freeleech wedge")
+    h = core.infohash(torrent)
+    if not qb.info(h):
+        cat = core.category(r["kind"])
+        qb.ensure_category(cat, core.save_path(r["kind"]))
+        qb.add(torrent, cat)
+    upd(r["id"], status="downloading", hash=h, progress=0, detail="Sent to qBittorrent")
+    hist(r, "grabbed", r.get("torrent_title") or str(r["tid"]))
+
+
+def step_progress(r, qb):
+    t = qb.info(r["hash"])
+    if not t:
+        upd(r["id"], status="failed", detail="Torrent disappeared from qBittorrent")
+        hist(r, "failed", "torrent removed from qBittorrent")
+        return
+    eta = t.get("eta") or 0
+    upd(r["id"], progress=t["progress"],
+        detail=f"{t['progress'] * 100:.0f}% · {t['state']} · {t['num_seeds']} seeds" + (f" · {eta // 60} min left" if 0 < eta < 8640000 else ""))
+    if t["progress"] >= 1 and t["state"] not in ("moving", "checkingUP", "checkingDL", "missingFiles", "error"):
+        upd(r["id"], status="importing", detail="Importing")
+        rel = core.import_files(r["kind"], r, t["content_path"])
+        upd(r["id"], rel=rel, detail="Waiting for Audiobookshelf")
+        iid = core.abs_attach(r["kind"], r, rel, narrators=r.get("torrent_narrators"))
+        upd(r["id"], status="done", abs_id=iid, progress=1, detail=f"In Audiobookshelf: {rel}")
+        hist(r, "imported", rel)
+        log(f"#{r['id']} {r['title']}: imported -> {rel}")
+        lib["refresh_due"] = True
+
+
+def run_monitors(force_id=None):
+    today = datetime.date.today().isoformat()
+    for m in q("SELECT * FROM monitors"):
+        if force_id is None and time.time() - m["last_check"] < MONITOR_EVERY:
+            continue
+        if force_id is not None and m["id"] != force_id:
+            continue
+        user = (q("SELECT * FROM users WHERE id=?", m["user_id"]) or [None])[0]
+        kinds = json.loads(m["kinds"] or '["audiobook"]')
+        try:
+            if m["type"] == "series":
+                books = catalog.series(m["key"])["books"]
+            else:
+                since = datetime.date.fromtimestamp(m["created"]).isoformat()
+                books = [b for b in catalog.author_books(m["name"]) if b["release"] >= since or b["release"] > today]
+            added = 0
+            for b in books:
+                for kind in kinds:
+                    if add_request(b, kind, user, by_monitor=True):
+                        added += 1
+            q("UPDATE monitors SET last_check=? WHERE id=?", time.time(), m["id"])
+            if added:
+                log(f"monitor {m['name']}: {added} new request(s)")
+        except Exception as e:
+            log(f"monitor {m['name']}: {e}")
+
+
+def housekeeping():
+    now = time.time()
+    q("DELETE FROM sessions WHERE created<?", now - SESSION_DAYS * 86400)
+    if (now - lib["built"] > DISCOVER_EVERY or lib.get("refresh_due")) and not lib["building"] and config.ready()["audiobookshelf"]:
+        threading.Thread(target=build_library, daemon=True).start()
+    if not config.get("mam.session"):
+        return
+    if config.get("mam.keepalive") and now - state["last_keepalive"] > KEEPALIVE:
+        state["last_keepalive"] = now
+        try:
+            state["keepalive"] = core.mam_keepalive()
+        except Exception as e:
+            state["keepalive"] = {"Success": False, "msg": str(e)}
+        log(f"MAM IP check: {state['keepalive'].get('msg')} {state['keepalive'].get('ip', '')}")
+    if now - state["last_user"] > 900:
+        state["last_user"] = now
+        try:
+            state["mam"] = core.mam_user()
+            vs = vip_settings()
+            r_now = core.mam_ratio(state["mam"])
+            if vs["ratio_guard"] and r_now is not None and r_now < vs["ratio_min"]:
+                try_buy_upload(f"ratio {r_now} under your minimum of {vs['ratio_min']}")
+            if vip_settings()["vip_keep_topped"]:
+                active, left = core.vip_active(state["mam"])
+                if left is not None and left < 7 * 86400:   # MAM needs room for at least 7 days
+                    try_buy_vip("keeping VIP topped up")
+        except Exception as e:
+            state["mam"] = {"error": str(e)}
+
+
+def worker():
+    while True:
+        if not config.get("setup_complete"):
+            time.sleep(5)
+            continue
+        try:
+            housekeeping()
+            if lib["built"]:
+                run_monitors()
+            now = time.time()
+            today = datetime.date.today().isoformat()
+            q("UPDATE requests SET status='searching', detail='Looking on MyAnonamouse' WHERE status='wanted' AND next_try<?", now)
+            q("UPDATE requests SET status='ready' WHERE status='waiting' AND next_try<?", now)
+            q("UPDATE requests SET status='searching', detail='Released, looking on MyAnonamouse' WHERE status='upcoming' AND (release IS NULL OR release<=?)", today)
+            qb = None
+            for r in q(f"SELECT * FROM requests WHERE status IN {ACTIVE} ORDER BY id"):
+                try:
+                    if r["status"] == "searching":
+                        step_search(r)
+                        continue
+                    qb = qb or core.Qbit()
+                    state["qbit"] = "ok"
+                    (step_download if r["status"] == "ready" else step_progress)(r, qb)
+                except Exception as e:
+                    traceback.print_exc()
+                    if r["status"] == "importing":
+                        upd(r["id"], status="failed", detail=f"Import failed: {e}")
+                        hist(r, "failed", str(e))
+                    else:
+                        upd(r["id"], detail=f"Problem: {e} (will retry)")
+                    log(f"#{r['id']} {r['title']}: {e}")
+        except Exception as e:
+            traceback.print_exc()
+            log(f"worker: {e}")
+        time.sleep(20)
+
+
+# ---------------------------------------------------------------- HTTP
+
+
+
+def hash_password(pw, salt=None):
+    salt = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 240000)
+    return f"pbkdf2_sha256$240000${salt}${dk.hex()}"
+
+
+def check_password(pw, stored):
+    try:
+        _, iters, salt, digest = (stored or "").split("$")
+        dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), int(iters))
+        return secrets.compare_digest(dk.hex(), digest)
+    except ValueError:
+        return False
+
+
+def ensure_library():
+    if config.ready()["audiobookshelf"] and not lib["built"] and not lib["building"]:
+        threading.Thread(target=build_library, daemon=True).start()
+
+
+def monitored(type_, key):
+    m = q("SELECT id, kinds FROM monitors WHERE type=? AND key=?", type_, key)
+    return {"id": m[0]["id"], "kinds": json.loads(m[0]["kinds"])} if m else None
+
+
+def new_user_defaults():
+    return (json.dumps(config.get("users.default_perms") or DEFAULT_PERMS), int(config.get("users.default_quota_limit") or 0),
+            int(config.get("users.default_quota_days") or 7))
+
+
+# Settings the UI may change, and how to coerce each value (anything else in a POST is ignored).
+def _bool(v): return bool(v) if not isinstance(v, str) else v.lower() in ("1", "true", "yes", "on")
+def _str(v): return str(v or "").strip()
+def _url(v): return _str(v).rstrip("/")
+def _float(v): return float(v)
+def _int(v): return int(float(v))
+def _list(v): return [str(x).strip() for x in (v if isinstance(v, list) else str(v).split(",")) if str(x).strip()]
+def _maps(v): return [{"remote": _str(m.get("remote")).rstrip("/"), "local": _str(m.get("local")).rstrip("/")}
+                      for m in (v or []) if isinstance(m, dict) and m.get("remote") and m.get("local")]
+EDITABLE = {
+    "general": {"app_url": _url, "audible_region": _str, "fallback_regions": _list},
+    "audiobookshelf": {"url": _url, "token": _str, "public_url": _url, "library_audiobook": _str, "library_ebook": _str},
+    "qbittorrent": {"url": _url, "username": _str, "password": str, "category_audiobook": _str, "category_ebook": _str,
+                    "save_path_audiobook": _str, "save_path_ebook": _str},
+    "mam": {"session": _str, "keepalive": _bool},
+    "plex": {"enabled": _bool, "url": _url},
+    "media": {"library_audiobook": _str, "library_ebook": _str, "link_mode": _str, "path_mappings": _maps,
+              "folder_series": _str, "folder_standalone": _str, "file_multi": _str, "file_single": _str},
+    "rules": {"auto_score": _float, "review_score": _float, "clear_match": _bool, "retry_hours": _float,
+              "audio_formats": _list, "ebook_formats": _list, "language": _str, "unsat_margin": _int, "chapter_lookup": _bool},
+    "vip": {"vip_on_demand": _bool, "vip_keep_topped": _bool, "use_wedges": _bool, "ratio_guard": _bool,
+            "ratio_min": _float, "points_floor": _int},
+    "users": {"default_perms": lambda v: [x for x in _list(v) if x in PERMS], "default_quota_limit": _int, "default_quota_days": _int},
+}
+
+
+def clean_settings(body):
+    out = {}
+    for section, fields in EDITABLE.items():
+        for key, conv in fields.items():
+            if isinstance(body.get(section), dict) and key in body[section]:
+                val = body[section][key]
+                if val == config.MASK:
+                    continue
+                out.setdefault(section, {})[key] = conv(val)
+    if out.get("media", {}).get("link_mode") not in (None, "hardlink", "copy"):
+        raise ValueError("link mode must be hardlink or copy")
+    if "plex" in out and "url" in out["plex"] and out["plex"]["url"] != config.get("plex.url"):
+        out["plex"]["machine_id"] = ""          # new server: look its id up again
+    return out
+
+
+def pick(body, path):
+    """A value from a test request, falling back to the saved one when the UI sent the mask."""
+    section, key = path.split(".")
+    v = (body.get(section) or {}).get(key)
+    return config.get(path) if v in (None, config.MASK) else v
+
+
+def test_service(name, body):
+    try:
+        if name == "audiobookshelf":
+            libs = core.abs_call("GET", "/api/libraries", url=pick(body, "audiobookshelf.url"), token=pick(body, "audiobookshelf.token"))
+            return {"ok": True, "message": f"Connected. {len(libs['libraries'])} libraries found.",
+                    "libraries": [{"id": l["id"], "name": l["name"], "mediaType": l["mediaType"],
+                                   "folders": [f["fullPath"] for f in l["folders"]]} for l in libs["libraries"]]}
+        if name == "qbittorrent":
+            qb = core.Qbit(pick(body, "qbittorrent.url"), pick(body, "qbittorrent.username"), pick(body, "qbittorrent.password"))
+            return {"ok": True, "message": f"Connected to qBittorrent {qb.version()}."}
+        if name == "mam":
+            sess = pick(body, "mam.session")
+            d = core.mam_call("/jsonLoad.php", session=sess)
+            return {"ok": True, "message": f"Signed in as {d.get('username')} ({d.get('classname')}), ratio {d.get('ratio')}."}
+        if name == "plex":
+            mid = plexauth.identity(pick(body, "plex.url"))
+            return {"ok": True, "message": f"Found Plex server {mid[:8]}…"}
+        if name == "paths":
+            out = []
+            for kind in KINDS:
+                p = Path((body.get("media") or {}).get(f"library_{kind}") or config.get(f"media.library_{kind}"))
+                ok = p.is_dir() and os.access(p, os.W_OK)
+                out.append(f"{kind} library {p}: {'ok' if ok else 'not found or not writable'}")
+            return {"ok": all("ok" in x.split(": ")[-1] for x in out), "message": " · ".join(out)}
+    except Exception as e:
+        return {"ok": False, "message": str(e)[:300]}
+    return {"ok": False, "message": "unknown service"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "Bookarr/" + VERSION
+    sys_version = ""
+
+    def log_message(self, *a):
+        pass
+
+    def send(self, obj, code=200, ctype="application/json", headers=None):
+        body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_BODY:
+            raise ValueError("request too large")
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    def external(self):
+        """Came in through a reverse proxy or tunnel rather than straight from the LAN."""
+        return bool(self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For"))
+
+    def https(self):
+        return (self.headers.get("X-Forwarded-Proto") or "").lower() == "https" or "https" in self.headers.get("CF-Visitor", "")
+
+    def session_token(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "bk_session" and v:
+                return v
+        return None
+
+    def user(self):
+        key = self.headers.get("X-Api-Key")
+        if key and not self.external() and secrets.compare_digest(key, config.get("api_key") or ""):
+            return {"id": 0, "username": "api", "admin": 1, "auto_approve": 1}
+        tok = self.session_token()
+        if tok:
+            rows = q("SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.created>?",
+                     tok, time.time() - SESSION_DAYS * 86400)
+            if rows:
+                return rows[0]
+        return None
+
+    def start_session(self, uid, username):
+        tok = secrets.token_urlsafe(32)
+        q("INSERT INTO sessions VALUES (?,?,?)", tok, uid, time.time())
+        log(f"{username} signed in")
+        secure = "; Secure" if self.https() else ""
+        return {"Set-Cookie": f"bk_session={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_DAYS * 86400}{secure}"}
+
+    def static(self, p):
+        name = {"/sw.js": "sw.js", "/manifest.webmanifest": "manifest.webmanifest", "/favicon.ico": "favicon.png"}.get(p, p[len("/static/"):])
+        f = STATIC / name
+        if "/" in name or not f.is_file():
+            return self.send({"error": "not found"}, 404)
+        ctype = {".png": "image/png", ".js": "text/javascript", ".webmanifest": "application/manifest+json"}.get(f.suffix, "application/octet-stream")
+        extra = {"Service-Worker-Allowed": "/"} if name == "sw.js" else {"Cache-Control": "max-age=86400"}
+        return self.send(f.read_bytes(), ctype=ctype, headers=extra)
+
+    # ------------------------------------------------ first-run setup (no account exists yet)
+    def first_run(self, method, p, body):
+        if config.get("setup_complete"):
+            return self.send({"error": "setup is already complete"}, 403)
+        if p == "/api/setup/status":
+            return self.send({"setup": True, "version": VERSION, "settings": config.public(), "ready": config.ready(),
+                              "has_admin": bool(q("SELECT id FROM users WHERE admin=1"))})
+        if p.startswith("/api/setup/test/") and method == "POST":
+            return self.send(test_service(p.rsplit("/", 1)[1], body))
+        if p == "/api/setup/admin" and method == "POST":
+            if q("SELECT id FROM users WHERE admin=1"):
+                return self.send({"error": "an admin already exists"}, 409)
+            name, pw = _str(body.get("username")), body.get("password") or ""
+            if len(name) < 2 or len(pw) < 8:
+                return self.send({"error": "username of 2+ characters and a password of 8+ characters please"}, 400)
+            q("INSERT INTO users (plex_id, username, admin, auto_approve, created, perms, quota_limit, quota_days, password_hash, local) VALUES (?,?,?,?,?,?,?,?,?,1)",
+              "local:" + name.lower(), name, 1, 1, time.time(), json.dumps(list(PERMS)), 0, 7, hash_password(pw))
+            uid = q("SELECT id FROM users WHERE plex_id=?", "local:" + name.lower())[0]["id"]
+            return self.send({"ok": True}, headers=self.start_session(uid, name))
+        if p == "/api/setup/save" and method == "POST":
+            if not q("SELECT id FROM users WHERE admin=1"):
+                return self.send({"error": "create the admin account first"}, 400)
+            config.update(clean_settings(body))
+            return self.send({"ok": True, "ready": config.ready()})
+        if p == "/api/setup/finish" and method == "POST":
+            u = self.user()
+            if not u or not u["admin"]:
+                return self.send({"error": "sign in as the admin first"}, 401)
+            missing = [k for k, v in config.ready().items() if not v and k in ("audiobookshelf", "qbittorrent")]
+            if missing:
+                return self.send({"error": "still to set up: " + ", ".join(missing)}, 400)
+            config.update({"setup_complete": True})
+            lib["refresh_due"] = True
+            log("setup complete")
+            return self.send({"ok": True})
+        return self.send({"error": "not found"}, 404)
+
+    def route(self, method):
+        u = urlparse(self.path)
+        p = u.path
+        qs = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if method == "GET" and p == "/":
+            return self.send(PAGE.read_bytes(), ctype="text/html; charset=utf-8")
+        if method == "GET" and p in ("/health", "/api/health"):
+            return self.send({"status": "ok", "version": VERSION, "setup_complete": bool(config.get("setup_complete"))})
+        if method == "GET" and (p.startswith("/static/") or p in ("/sw.js", "/manifest.webmanifest", "/favicon.ico")):
+            return self.static(p)
+        body = self.body() if method == "POST" else {}
+        if p.startswith("/api/setup/"):
+            return self.first_run(method, p, body)
+        if p.startswith("/api/auth/"):
+            return self.auth(method, p, qs, body)
+        if not config.get("setup_complete"):
+            return self.send({"error": "setup", "setup": True}, 409)
+        user = self.user()
+        if not user:
+            return self.send({"error": "sign in"}, 401)
+        admin = bool(user["admin"])
+        manage = can(user, "manage")
+        ensure_library()
+        parts = p.strip("/").split("/")
+
+        if method == "GET":
+            if p.startswith(("/img/", "/api/book/", "/api/series/")) and len(parts) >= 3:
+                ok = ID_RE.match(parts[2]) if p.startswith("/img/") else ASIN_RE.match(parts[2])
+                if not ok or len(parts) != 3:
+                    return self.send({"error": "bad id"}, 400)
+            if p == "/api/me":
+                return self.send({k: user.get(k) for k in ("id", "username", "admin")} | {"thumb": user.get("thumb") or "",
+                                 "perms": sorted(perms_of(user)), "quota_limit": user.get("quota_limit") or 0,
+                                 "quota_days": user.get("quota_days") or 7, "local": bool(user.get("local")),
+                                 "version": VERSION, "ebooks": bool(config.get("audiobookshelf.library_ebook"))})
+            if p == "/api/discover":
+                d = lib["discover"]
+                return self.send({k: annotate(v) for k, v in d.items()} | {"ready": bool(lib["built"]),
+                                 "recent": lib["recent"], "requests": recent_requests()})
+            if p == "/api/search":
+                return self.send(annotate(catalog.search(qs.get("q", ""))))
+            if p.startswith("/api/book/"):
+                b = catalog.book(parts[2])
+                if not b:
+                    return self.send({"error": "not found"}, 404)
+                out = {"book": annotate([b])[0]}
+                out["abs"] = {k: abs_link(abs_item(k, b)) for k in KINDS}
+                if b.get("series_asin"):
+                    s = catalog.series(b["series_asin"])
+                    out["series"] = {"asin": s["asin"], "title": s["title"], "books": annotate(s["books"]),
+                                     "monitor": monitored("series", s["asin"])}
+                out["more"] = annotate([x for x in catalog.author_books(b["author"])[:18] if x["asin"] != b["asin"]])
+                return self.send(out)
+            if p.startswith("/api/series/"):
+                s = catalog.series(parts[2])
+                return self.send({"asin": s["asin"], "title": s["title"], "books": annotate(s["books"]),
+                                  "monitor": monitored("series", s["asin"])})
+            if p == "/api/author":
+                name = qs.get("name", "")
+                a = next((x for x in lib["authors"] if x["name"].lower() == name.lower()), None)
+                bio = ""
+                if a:
+                    try:
+                        bio = core.abs_call("GET", f"/api/authors/{a['id']}").get("description") or ""
+                    except Exception:
+                        pass
+                return self.send({"name": name, "abs": a, "bio": bio, "books": annotate(catalog.author_books(name)),
+                                  "monitor": monitored("author", name.lower())})
+            if p == "/api/library":
+                return self.send({"authors": lib["authors"], "series": lib["series"], "ready": bool(lib["built"])})
+            if p.startswith("/img/cover/"):
+                data, ctype = core.abs_raw(f"/api/items/{parts[2]}/cover?width=400")
+                return self.send(data, ctype=ctype, headers={"Cache-Control": "max-age=86400"})
+            if p.startswith("/img/author/"):
+                data, ctype = core.abs_raw(f"/api/authors/{parts[2]}/image?width=300")
+                return self.send(data, ctype=ctype, headers={"Cache-Control": "max-age=86400"})
+            if p == "/api/users" and admin:
+                return self.send(q("""SELECT u.id, u.username, u.thumb, u.admin, u.perms, u.quota_limit, u.quota_days, u.created, u.local,
+                                      (SELECT count(*) FROM requests r WHERE r.user_id=u.id) AS requests
+                                      FROM users u ORDER BY u.username"""))
+            if p == "/api/requests":
+                where = "" if manage else f"WHERE r.user_id={int(user['id'])}"
+                rows = q(f"SELECT r.*, u.thumb AS user_thumb FROM requests r LEFT JOIN users u ON u.id=r.user_id {where} ORDER BY r.id DESC LIMIT 300")
+                for r in rows:
+                    r["candidates"] = json.loads(r["candidates"] or "[]")
+                return self.send(rows)
+            if p == "/api/activity" and manage:
+                queue = q("SELECT * FROM requests WHERE status IN ('searching','ready','downloading','importing','waiting') ORDER BY id")
+                return self.send({"queue": queue, "history": q("SELECT * FROM history ORDER BY id DESC LIMIT 200"),
+                                  "blocklist": q("SELECT * FROM blocklist ORDER BY at DESC")})
+            if p == "/api/wanted" and manage:
+                rows = q("SELECT * FROM requests WHERE status IN ('wanted','review','upcoming','failed','pending') ORDER BY status, id DESC")
+                for r in rows:
+                    r["candidates"] = json.loads(r["candidates"] or "[]")
+                return self.send({"requests": rows, "monitors": q("SELECT * FROM monitors ORDER BY name")})
+            if p == "/api/status" and admin:
+                return self.send({"mam": state["mam"], "keepalive": state["keepalive"], "qbit": state["qbit"],
+                                  "ready": config.ready(), "log": list(log_lines)[-120:], "library_built": lib["built"],
+                                  "version": VERSION})
+            if p == "/api/settings" and admin:
+                return self.send({"settings": config.public(), "perm_names": PERMS, "ready": config.ready(),
+                                  "api_key_hint": (config.get("api_key") or "")[:4] + "…"})
+
+        if method == "POST":
+            if p == "/api/request":
+                try:
+                    force = bool(body.get("replace")) and can(user, "manage")   # re-download a book you already have
+                    ids = [add_request(body["book"], k, user, force=force) for k in body.get("kinds") or ["audiobook"]]
+                except PermissionError as e:
+                    return self.send({"error": str(e)}, 403)
+                return self.send({"ids": [i for i in ids if i]})
+            if p == "/api/monitor" and can(user, "monitor"):
+                kinds = json.dumps(body.get("kinds") or ["audiobook"])
+                key = body["key"] if body["type"] == "series" else body["key"].lower()
+                q("INSERT OR REPLACE INTO monitors (type, key, name, kinds, user_id, created, last_check) VALUES (?,?,?,?,?,?,0)",
+                  body["type"], key, body["name"], kinds, user["id"], time.time())
+                mid = q("SELECT id FROM monitors WHERE type=? AND key=?", body["type"], key)[0]["id"]
+                threading.Thread(target=run_monitors, kwargs={"force_id": mid}, daemon=True).start()
+                return self.send({"ok": True, "id": mid})
+            if len(parts) == 4 and parts[:2] == ["api", "monitors"] and parts[3] == "delete" and can(user, "monitor"):
+                q("DELETE FROM monitors WHERE id=?", int(parts[2]))
+                return self.send({"ok": True})
+            if len(parts) == 4 and parts[:2] == ["api", "requests"]:
+                rid, action = int(parts[2]), parts[3]
+                rows = q("SELECT * FROM requests WHERE id=?", rid)
+                if not rows:
+                    return self.send({"error": "not found"}, 404)
+                r = rows[0]
+                if not manage and (r["user_id"] != user["id"] or action not in ("cancel",)):
+                    return self.send({"error": "not allowed"}, 403)
+                if action == "cancel":
+                    upd(rid, status="cancelled"); hist(r, "cancelled", f"by {user['username']}")
+                elif action == "approve":
+                    upd(rid, status="searching" if released(r) else "upcoming", detail="Approved")
+                    hist(r, "approved", f"by {user['username']}")
+                elif action == "decline":
+                    upd(rid, status="declined", detail=f"Declined by {user['username']}"); hist(r, "declined", "")
+                elif action == "retry":
+                    upd(rid, status="searching", detail="Looking on MyAnonamouse", next_try=0)
+                elif action == "pick":
+                    c = next((c for c in json.loads(r["candidates"] or "[]") if c["tid"] == int(body["tid"])), {})
+                    upd(rid, status="ready", tid=int(body["tid"]), torrent_title=c.get("title"),
+                        torrent_narrators=", ".join(c.get("narrators") or []), detail=f"Picked by hand: {c.get('title', body['tid'])}")
+                elif action == "block":
+                    if r.get("tid"):
+                        q("INSERT OR REPLACE INTO blocklist VALUES (?,?,?,?)", r["tid"], r.get("torrent_title"),
+                          body.get("reason", "blocked by hand"), time.time())
+                    if r.get("hash") and r["status"] in ("downloading", "ready"):
+                        try:
+                            core.Qbit().post("/api/v2/torrents/delete", {"hashes": r["hash"], "deleteFiles": "true"})
+                        except Exception as e:
+                            log(f"block: could not remove torrent: {e}")
+                    upd(rid, status="searching", tid=None, hash=None, progress=0, detail="Blocked that release, searching again")
+                    hist(r, "blocked", r.get("torrent_title") or "")
+                return self.send({"ok": True})
+            if p == "/api/users" and admin:
+                perms = [x for x in body.get("perms", []) if x in PERMS]
+                q("UPDATE users SET perms=?, quota_limit=?, quota_days=?, auto_approve=? WHERE id=? AND admin=0",
+                  json.dumps(perms), max(0, int(body.get("quota_limit") or 0)), max(1, int(body.get("quota_days") or 7)),
+                  int("auto_audiobook" in perms), int(body["id"]))
+                return self.send({"ok": True})
+            if p == "/api/users/create" and admin:
+                name, pw = _str(body.get("username")), body.get("password") or ""
+                if len(name) < 2 or len(pw) < 8:
+                    return self.send({"error": "username of 2+ characters and a password of 8+ characters please"}, 400)
+                if q("SELECT id FROM users WHERE lower(username)=lower(?)", name):
+                    return self.send({"error": "that username is taken"}, 409)
+                perms, ql, qd = new_user_defaults()
+                q("INSERT INTO users (plex_id, username, admin, auto_approve, created, perms, quota_limit, quota_days, password_hash, local) VALUES (?,?,?,?,?,?,?,?,?,1)",
+                  "local:" + name.lower(), name, 0, 0, time.time(), perms, ql, qd, hash_password(pw))
+                return self.send({"ok": True})
+            if len(parts) == 4 and parts[:2] == ["api", "users"] and parts[3] in ("password", "delete"):
+                uid = int(parts[2])
+                if parts[3] == "password" and (admin or uid == user["id"]):
+                    pw = body.get("password") or ""
+                    if len(pw) < 8:
+                        return self.send({"error": "8+ characters please"}, 400)
+                    q("UPDATE users SET password_hash=?, local=1 WHERE id=?", hash_password(pw), uid)
+                    q("DELETE FROM sessions WHERE user_id=? AND token!=?", uid, self.session_token() or "")
+                    return self.send({"ok": True})
+                if parts[3] == "delete" and admin and uid != user["id"]:
+                    q("DELETE FROM sessions WHERE user_id=?", uid)
+                    q("DELETE FROM users WHERE id=? AND admin=0", uid)
+                    return self.send({"ok": True})
+                return self.send({"error": "not allowed"}, 403)
+            if p == "/api/refresh" and admin:
+                lib["refresh_due"] = True
+                return self.send({"ok": True})
+            if p == "/api/settings" and admin:
+                try:
+                    changes = clean_settings(body)
+                except (ValueError, TypeError) as e:
+                    return self.send({"error": f"invalid setting: {e}"}, 400)
+                old_session = config.get("mam.session")
+                config.update(changes)
+                if config.get("mam.session") != old_session:
+                    state["last_keepalive"] = state["last_user"] = 0
+                    log("MAM session updated")
+                if "audiobookshelf" in changes or "general" in changes:
+                    lib["refresh_due"] = True
+                return self.send({"ok": True, "ready": config.ready()})
+            if p.startswith("/api/settings/test/") and admin:
+                return self.send(test_service(p.rsplit("/", 1)[1], body))
+            if p == "/api/settings/api-key" and admin:
+                config.update({"api_key": secrets.token_urlsafe(24)})
+                return self.send({"ok": True})
+        return self.send({"error": "not found"}, 404)
+
+    def auth(self, method, p, qs, body):
+        ip = self.headers.get("CF-Connecting-IP") or self.client_address[0]
+        hits = [t for t in auth_hits[ip] if time.time() - t < 600]
+        auth_hits[ip] = hits + [time.time()]
+        if len(hits) > 300:
+            return self.send({"error": "too many sign in attempts, try again later"}, 429)
+        if p == "/api/auth/methods":
+            return self.send({"local": True, "plex": bool(config.get("plex.enabled") and config.get("plex.url")),
+                              "setup": not config.get("setup_complete"), "version": VERSION})
+        if p == "/api/auth/login" and method == "POST":
+            name, pw = _str(body.get("username")), body.get("password") or ""
+            rows = q("SELECT * FROM users WHERE lower(username)=lower(?) AND password_hash IS NOT NULL", name)
+            if not rows or not check_password(pw, rows[0]["password_hash"]):
+                time.sleep(1)   # slow down guessing
+                return self.send({"error": "Wrong username or password."}, 401)
+            return self.send({"ok": True}, headers=self.start_session(rows[0]["id"], rows[0]["username"]))
+        if p == "/api/auth/pin" and method == "POST":
+            if not config.get("plex.enabled"):
+                return self.send({"error": "Plex sign-in is turned off"}, 403)
+            base = config.get("general.app_url")
+            if not base:
+                host = re.sub(r"[^A-Za-z0-9.:-]", "", self.headers.get("Host") or f"localhost:{PORT}")
+                base = f"{'https' if self.https() else 'http'}://{host}"
+            return self.send(plexauth.new_pin(base.rstrip("/") + "/#/signed-in"))
+        if p.startswith("/api/auth/pin/") and method == "GET":
+            if not config.get("plex.enabled"):
+                return self.send({"error": "Plex sign-in is turned off"}, 403)
+            token = plexauth.check_pin(p.rsplit("/", 1)[1])
+            if not token:
+                return self.send({"waiting": True})
+            try:
+                who = plexauth.identify(token)
+            except PermissionError as e:
+                return self.send({"error": str(e)}, 403)
+            existing = q("SELECT * FROM users WHERE plex_id=?", who["plex_id"])
+            if existing:
+                q("UPDATE users SET username=?, thumb=?, admin=max(admin, ?) WHERE plex_id=?", who["username"], who["thumb"],
+                  int(who["admin"]), who["plex_id"])
+            else:
+                perms, ql, qd = new_user_defaults()
+                if who["admin"]:
+                    perms = json.dumps(list(PERMS))
+                q("INSERT INTO users (plex_id, username, thumb, admin, auto_approve, created, perms, quota_limit, quota_days) VALUES (?,?,?,?,?,?,?,?,?)",
+                  who["plex_id"], who["username"], who["thumb"], int(who["admin"]), int(who["admin"]), time.time(), perms, ql, qd)
+            uid = q("SELECT id FROM users WHERE plex_id=?", who["plex_id"])[0]["id"]
+            return self.send({"ok": True}, headers=self.start_session(uid, who["username"]))
+        if p == "/api/auth/logout":
+            tok = self.session_token()
+            if tok:
+                q("DELETE FROM sessions WHERE token=?", tok)
+            return self.send({"ok": True}, headers={"Set-Cookie": "bk_session=; Path=/; Max-Age=0"})
+        return self.send({"error": "not found"}, 404)
+
+    def do_GET(self):
+        self._safe("GET")
+
+    def do_POST(self):
+        self._safe("POST")
+
+    def _safe(self, method):
+        try:
+            self.route(method)
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                u = None
+                try:
+                    u = self.user()
+                except Exception:
+                    pass
+                msg = str(e) if (u and u.get("admin")) else "Something went wrong."
+                self.send({"error": msg}, 500)
+            except Exception:
+                pass
+
+
+def main():
+    config.load()   # creates or migrates the settings file and the API key
+    load_library()
+    threading.Thread(target=worker, daemon=True).start()
+    log(f"Bookarr {VERSION} listening on port {PORT}" + ("" if config.get("setup_complete") else " (open it in a browser to finish setup)"))
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

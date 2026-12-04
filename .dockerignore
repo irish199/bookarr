@@ -1,0 +1,8 @@
+.git
+.github
+shots
+docs
+**/__pycache__
+*.md
+docker-compose.yml
+unraid

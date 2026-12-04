@@ -1,0 +1,38 @@
+# Example: Bookarr next to qBittorrent and Audiobookshelf.
+# Mount ONE parent folder (/data) that holds both downloads and libraries, so imports can hard link
+# (no extra disk space, and torrents keep seeding). See "Folders and hard links" in the README.
+services:
+  bookarr:
+    image: ghcr.io/irish199/bookarr:latest
+    container_name: bookarr
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - UMASK=002
+      - TZ=Etc/UTC
+    volumes:
+      - ./bookarr:/config
+      - /path/to/data:/data          # contains downloads/, audiobooks/, ebooks/
+    ports:
+      - 8767:8767
+    restart: unless-stopped
+
+  # Shown only to illustrate matching paths. Use your existing containers if you have them.
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    environment: [PUID=1000, PGID=1000, TZ=Etc/UTC, WEBUI_PORT=8080]
+    volumes:
+      - ./qbittorrent:/config
+      - /path/to/data:/data          # same path inside as Bookarr: no remote path mapping needed
+    ports: [8080:8080]
+    restart: unless-stopped
+
+  audiobookshelf:
+    image: ghcr.io/advplyr/audiobookshelf:latest
+    volumes:
+      - ./audiobookshelf/config:/config
+      - ./audiobookshelf/metadata:/metadata
+      - /path/to/data/audiobooks:/audiobooks
+      - /path/to/data/ebooks:/ebooks
+    ports: [13378:80]
+    restart: unless-stopped
