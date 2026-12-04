@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111827">
+<title>Bookarr</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Bookarr">
+<style>
+:root{--bg:#111827;--side:#0f1623;--card:#1f2937;--card2:#374151;--ring:#374151;--text:#f3f4f6;--muted:#9ca3af;--dim:#6b7280;
+--indigo:#6366f1;--purple:#9333ea;--green:#22c55e;--yellow:#eab308;--red:#ef4444;--blue:#3b82f6}
+*{box-sizing:border-box}html{scrollbar-color:#374151 transparent}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+svg.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+svg.i.s{width:16px;height:16px}
+/* layout */
+.side{position:fixed;inset:0 auto 0 0;width:256px;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);background:var(--side);border-right:1px solid #1f2937;display:flex;flex-direction:column;z-index:30;transition:transform .2s}
+.brand{display:flex;align-items:center;gap:12px;padding:18px 20px 26px;font-size:34px;font-weight:600;letter-spacing:-.5px}
+.brand .logo{width:46px;height:46px;border-radius:50%;background:conic-gradient(from 210deg,#6366f1,#a855f7,#6366f1);display:grid;place-items:center;box-shadow:0 0 18px #7c3aed55}
+.brand .logo span{width:30px;height:30px;border-radius:50%;background:var(--side);display:grid;place-items:center;font-size:16px}
+.nav{display:flex;flex-direction:column;gap:4px;padding:0 12px}
+.nav a{display:flex;align-items:center;gap:12px;padding:9px 12px;border-radius:8px;color:#d1d5db;font-size:15px;font-weight:500}
+.nav a:hover{background:#1f2937;color:#fff}
+.nav a.on{background:linear-gradient(90deg,#4f46e5,#9333ea);color:#fff;box-shadow:0 1px 8px #6d28d955}
+.ver{margin:auto 12px 12px;padding:10px 12px;border:1px solid #1f2937;border-radius:8px;display:flex;gap:10px;align-items:center;font-size:12px;color:var(--muted)}
+.main{margin-left:256px;min-height:100vh}
+.top{position:sticky;top:0;z-index:20;display:flex;gap:12px;align-items:center;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;background:linear-gradient(#111827,#111827ee 70%,#11182700)}
+.search{flex:1;display:flex;align-items:center;gap:8px;background:#1f2937cc;border:1px solid #374151;border-radius:999px;padding:0 14px;color:var(--muted)}
+.search:focus-within{border-color:#6366f1;background:#1f2937}
+.search input{flex:1;background:none;border:0;outline:0;color:var(--text);font:inherit;padding:9px 0}
+.avatar{width:36px;height:36px;border-radius:50%;object-fit:cover;background:#374151;cursor:pointer;border:2px solid #374151}
+.ham{display:none;background:none;border:0;color:#fff;padding:4px}
+.page{padding:4px 24px 60px}
+.usermenu{position:absolute;right:16px;top:calc(54px + env(safe-area-inset-top));background:#1f2937;border:1px solid #374151;border-radius:10px;padding:6px;min-width:180px;display:none;box-shadow:0 10px 30px #0008}
+.usermenu.open{display:block}.usermenu a{display:block;padding:8px 10px;border-radius:6px}.usermenu a:hover{background:#374151}
+/* section headers */
+.sh{display:flex;align-items:center;gap:8px;margin:22px 0 10px;font-size:22px;font-weight:700}
+.sh a{display:flex;align-items:center;gap:8px}.sh svg{width:22px;height:22px;color:var(--muted)}
+.slider{display:flex;gap:12px;overflow-x:auto;padding:2px 2px 10px;scroll-snap-type:x proximity;scrollbar-width:thin}
+.slider>*{flex:none;scroll-snap-align:start}
+/* title card */
+.tc{display:block;position:relative;width:150px;border-radius:12px;overflow:hidden;background:#1f2937;box-shadow:0 0 0 1px #374151,0 4px 14px #0006;cursor:pointer;transition:transform .15s,box-shadow .15s}
+.tc:hover{transform:scale(1.04);box-shadow:0 0 0 1px #6b7280,0 8px 24px #000a}
+.tc img{display:block;width:100%;aspect-ratio:1;object-fit:cover;background:#1f2937}
+.tc .tb{position:absolute;top:8px;left:8px;font-size:10px;font-weight:600;letter-spacing:.4px;padding:1px 7px;border-radius:999px;text-transform:uppercase;background:#3b82f6cc;box-shadow:0 0 0 1px #60a5fa}
+.tc .tb.e{background:#9333eacc;box-shadow:0 0 0 1px #a855f7}
+.tc .st{position:absolute;top:7px;right:7px;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;box-shadow:0 0 0 1px #0004}
+.st.ok{background:var(--green)}.st.req{background:var(--indigo)}.st.pend{background:var(--yellow)}.st.soon{background:#6b7280}
+.st svg{width:13px;height:13px;stroke:#fff;stroke-width:3;fill:none}
+.tc .ov{position:absolute;inset:0;background:linear-gradient(transparent 35%,#000d);opacity:0;transition:opacity .15s;display:flex;flex-direction:column;justify-content:flex-end;padding:10px}
+.tc:hover .ov{opacity:1}
+.tc .ov .t{font-weight:700;font-size:14px;line-height:1.2}.tc .ov .y{font-size:12px;color:#d1d5db}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px}
+.grid .tc{width:auto}
+.cap{font-size:13px;font-weight:600;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cap2{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* request card (wide) */
+.rc{position:relative;width:340px;height:160px;border-radius:12px;overflow:hidden;background:#1f2937;box-shadow:0 0 0 1px #374151;display:flex;padding:14px;gap:12px}
+.rc .bg{position:absolute;inset:0;background-size:cover;background-position:center;filter:blur(2px) brightness(.35);transform:scale(1.1)}
+.rc .bg:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#1f2937f0,#1f293799)}
+.rc>*{position:relative}.rc .tx{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.rc .yr{font-size:12px;color:#d1d5db}.rc .tt{font-size:16px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rc .by{display:flex;align-items:center;gap:6px;font-size:13px;color:#d1d5db}.rc .by img{width:18px;height:18px;border-radius:50%}
+.rc .kv{font-size:13px;color:var(--muted);display:flex;gap:8px;align-items:center}
+.rc img.p{width:90px;height:90px;border-radius:8px;object-fit:cover;align-self:center;box-shadow:0 0 0 1px #4b5563}
+/* pills / buttons */
+.pill{display:inline-flex;align-items:center;gap:4px;padding:0 9px;height:20px;border-radius:999px;font-size:12px;font-weight:500;background:#4b5563;color:#fff;white-space:nowrap}
+.pill.done,.pill.available,.pill.imported{background:var(--green)}
+.pill.pending,.pill.review,.pill.waiting,.pill.upcoming,.pill.needs{background:var(--yellow);color:#111}
+.pill.searching,.pill.ready,.pill.downloading,.pill.importing,.pill.found,.pill.grabbed,.pill.requested,.pill.approved{background:var(--indigo)}
+.pill.failed,.pill.declined,.pill.blocked{background:var(--red)}
+.btn{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:8px;border:1px solid transparent;font:inherit;font-weight:500;color:#fff;cursor:pointer;background:var(--indigo);white-space:nowrap}
+.btn:hover{filter:brightness(1.12)}.btn:disabled{opacity:.6;cursor:default;filter:none}
+.btn.g{background:#1f2937cc;border-color:#4b5563}.btn.green{background:#16a34a}.btn.red{background:#dc2626}.btn.yellow{background:#ca8a04}
+.btn.sm{height:30px;padding:0 10px;font-size:13px}
+.dd{position:relative;display:inline-flex}.dd .btn.dmain{border-radius:8px 0 0 8px}.dd .btn.car{border-radius:0 8px 8px 0;padding:0 8px;border-left:1px solid #ffffff33}
+.ddm{position:absolute;right:0;top:40px;background:#1f2937;border:1px solid #374151;border-radius:8px;padding:4px;min-width:200px;display:none;z-index:15;box-shadow:0 10px 30px #0009}
+.ddm.open{display:block}.ddm a{display:flex;gap:8px;align-items:center;padding:8px 10px;border-radius:6px;cursor:pointer}.ddm a:hover{background:var(--indigo)}
+/* detail page */
+.backdrop{position:absolute;left:256px;right:0;top:0;height:520px;overflow:hidden;z-index:0;pointer-events:none}
+.backdrop div{position:absolute;inset:-60px;background-size:cover;background-position:center 30%;filter:blur(36px) brightness(.55) saturate(1.2)}
+.backdrop:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,#11182733 0%,#111827cc 60%,#111827 100%)}
+.detail{position:relative;z-index:1}
+.dh{display:flex;gap:22px;align-items:flex-end;padding-top:20px;flex-wrap:wrap}
+.dh img.poster{width:220px;height:220px;border-radius:10px;object-fit:cover;box-shadow:0 0 0 1px #4b5563,0 10px 30px #000a}
+.dh .ti{flex:1;min-width:260px}.dh h1{margin:6px 0 2px;font-size:36px;line-height:1.15;font-weight:700}.dh h1 small{font-size:24px;font-weight:400;color:#d1d5db}
+.dh .sub{color:#d1d5db}.dh .acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.dbody{display:flex;gap:24px;margin-top:22px;flex-wrap:wrap}
+.dbody .l{flex:1;min-width:300px}.dbody .r{width:340px;flex:none}
+.tagline{font-size:20px;font-style:italic;color:#d1d5db;margin:0 0 14px}
+h2.ov{font-size:22px;margin:0 0 6px}.desc{color:#d1d5db;max-width:1000px}
+.crew{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;margin:20px 0}
+.crew b{display:block;font-weight:600}.crew span{color:var(--muted)}
+.tags{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.tag{display:inline-flex;align-items:center;gap:5px;padding:2px 10px;border-radius:999px;border:1px solid #4b5563;background:#1f2937cc;font-size:13px;color:#d1d5db}
+.facts{border:1px solid #374151;border-radius:10px;background:#1f2937cc;overflow:hidden}
+.facts .rt{display:flex;justify-content:center;gap:10px;padding:10px;border-bottom:1px solid #374151;font-weight:600}
+.facts div.f{display:flex;justify-content:space-between;gap:10px;padding:9px 14px;border-bottom:1px solid #374151;font-size:13px}
+.facts div.f:last-child{border:0}.facts b{font-weight:600}.facts span{color:#d1d5db;text-align:right}
+/* collection banner */
+.coll{position:relative;border-radius:12px;overflow:hidden;height:130px;display:flex;align-items:center;justify-content:space-between;padding:0 24px;margin-top:26px;box-shadow:0 0 0 1px #374151}
+.coll .bg{position:absolute;inset:0;background-size:cover;background-position:center;filter:blur(10px) brightness(.35);transform:scale(1.2)}
+.coll>*{position:relative}.coll h3{margin:0;font-size:22px}
+/* lists / tables */
+.card{background:#1f2937;border:1px solid #374151;border-radius:12px}
+.ri{position:relative;display:flex;gap:14px;align-items:center;border-radius:12px;overflow:hidden;background:#1f2937;box-shadow:0 0 0 1px #374151;padding:12px 16px;margin-bottom:10px}
+.ri .bg{position:absolute;inset:0;background-size:cover;background-position:center;filter:blur(3px) brightness(.25);transform:scale(1.1)}
+.ri>*{position:relative}.ri img.p{width:72px;height:72px;border-radius:8px;object-fit:cover;box-shadow:0 0 0 1px #4b5563}
+.ri .c1{flex:1;min-width:0}.ri .c2{width:300px;font-size:13px;color:#d1d5db;display:flex;flex-direction:column;gap:4px}
+.ri .c3{display:flex;flex-direction:column;gap:6px;align-items:stretch}
+.ri .tt{font-size:17px;font-weight:700}.ri .by{display:flex;gap:6px;align-items:center}.ri .by img{width:18px;height:18px;border-radius:50%}
+.bar{height:6px;background:#374151;border-radius:3px;overflow:hidden;margin-top:6px}.bar i{display:block;height:100%;background:linear-gradient(90deg,#4f46e5,#9333ea)}
+.cands{margin-top:8px}.cands div{display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid #374151;font-size:13px}
+table{width:100%;border-collapse:collapse}th{text-align:left;font-size:12px;font-weight:500;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;padding:10px 14px;background:#111827}
+td{padding:12px 14px;border-top:1px solid #374151;font-size:13px}
+.filters{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:12px 0 16px}
+select,input.f{background:#1f2937;border:1px solid #4b5563;color:var(--text);border-radius:8px;padding:7px 10px;font:inherit}
+input.f{width:100%}
+.tabs{display:flex;gap:4px;border-bottom:1px solid #374151;margin:10px 0 18px}
+.tabs a{padding:8px 14px;color:var(--muted);border-bottom:2px solid transparent;font-weight:500}.tabs a.on{color:#fff;border-color:#6366f1}
+.people{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px}
+.person{background:#1f2937;border-radius:12px;box-shadow:0 0 0 1px #374151;padding:16px 10px;text-align:center;transition:transform .15s}
+.person:hover{transform:scale(1.04)}.person img{width:96px;height:96px;border-radius:50%;object-fit:cover;background:#374151;margin-bottom:8px}
+.sbar{height:5px;background:#374151;border-radius:3px;overflow:hidden;margin-top:6px}.sbar i{display:block;height:100%;background:var(--green)}
+.empty{color:var(--muted);text-align:center;padding:60px 10px}
+.h1{font-size:28px;font-weight:700;margin:14px 0 4px}
+pre{white-space:pre-wrap;font-size:12px;color:#d1d5db;max-height:420px;overflow:auto;margin:0}
+.login{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:radial-gradient(circle at 50% 30%,#312e8155,transparent 60%)}
+.login .box{background:#1f2937cc;border:1px solid #374151;border-radius:14px;padding:30px;width:min(380px,90vw);text-align:center}
+.plex{background:#e5a00d;color:#111;font-weight:600;width:100%;justify-content:center;height:42px}
+.tabbar{display:none}
+.fld{margin:12px 0}.fld>b{display:block;font-weight:600;margin-bottom:5px;font-size:14px}.hint{color:var(--muted);font-size:13px;margin-top:4px}
+.fld select{width:100%}.maprow{display:flex;gap:6px;margin-bottom:6px}
+.toast{position:fixed;right:20px;bottom:20px;background:#1f2937;border:1px solid #374151;border-left:4px solid var(--green);padding:12px 16px;border-radius:8px;box-shadow:0 10px 30px #000a;z-index:50}
+@media(max-width:900px){
+.tabbar{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:25;background:#0f1623f2;backdrop-filter:blur(10px);border-top:1px solid #1f2937;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+.tabbar a,.tabbar button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:#9ca3af;background:none;border:0;font-family:inherit;padding:4px 0}
+.tabbar a.on{color:#fff}.tabbar a.on svg{color:#818cf8}
+.page{padding-bottom:calc(90px + env(safe-area-inset-bottom))!important}
+.toast{bottom:calc(80px + env(safe-area-inset-bottom))}.side{transform:translateX(-100%)}.side.open{transform:none}.main{margin-left:0}.backdrop{left:0}.ham{display:block}
+.dh img.poster{width:150px;height:150px}.dh h1{font-size:26px}.dbody .r{width:100%}.ri{flex-wrap:wrap}.ri .c2{width:100%}.page{padding:4px 14px 60px}.rc{width:300px}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const enc=encodeURIComponent, hm=m=>m?`${Math.floor(m/60)}h ${m%60}m`:'';
+const P={
+ discover:'M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456Z',
+ book:'M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25',
+ stack:'M6 6.878V6a2.25 2.25 0 0 1 2.25-2.25h7.5A2.25 2.25 0 0 1 18 6v.878m-12 0c.235-.083.487-.128.75-.128h10.5c.263 0 .515.045.75.128m-12 0A2.25 2.25 0 0 0 4.5 9v.878m13.5-3A2.25 2.25 0 0 1 19.5 9v.878m0 0a2.246 2.246 0 0 0-.75-.128H5.25c-.263 0-.515.045-.75.128m15 0A2.25 2.25 0 0 1 21 12v6a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 18v-6c0-.98.626-1.813 1.5-2.122',
+ person:'M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z',
+ clock:'M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+ down:'M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3',
+ eye:'M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+ block:'M3.98 8.223A10.477 10.477 0 0 0 1.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.451 10.451 0 0 1 12 4.5c4.756 0 8.773 3.162 10.065 7.498a10.522 10.522 0 0 1-4.293 5.774M6.228 6.228 3 3m3.228 3.228 3.65 3.65m7.894 7.894L21 21m-3.228-3.228-3.65-3.65m0 0a3 3 0 1 0-4.243-4.243m4.242 4.242L9.88 9.88',
+ users:'M15 19.128a9.38 9.38 0 0 0 2.625.372 9.337 9.337 0 0 0 4.121-.952 4.125 4.125 0 0 0-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 0 1 8.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0 1 11.964-3.07M12 6.375a3.375 3.375 0 1 1-6.75 0 3.375 3.375 0 0 1 6.75 0Zm8.25 2.25a2.625 2.625 0 1 1-5.25 0 2.625 2.625 0 0 1 5.25 0Z',
+ cog:'M10.343 3.94c.09-.542.56-.94 1.11-.94h1.093c.55 0 1.02.398 1.11.94l.149.894c.07.424.384.764.78.93.398.164.855.142 1.205-.108l.737-.527a1.125 1.125 0 0 1 1.45.12l.773.774c.39.389.44 1.002.12 1.45l-.527.737c-.25.35-.272.806-.107 1.204.165.397.505.71.93.78l.893.15c.543.09.94.559.94 1.109v1.094c0 .55-.397 1.02-.94 1.11l-.894.149c-.424.07-.764.383-.929.78-.165.398-.143.854.107 1.204l.527.738c.32.447.269 1.06-.12 1.45l-.774.773a1.125 1.125 0 0 1-1.449.12l-.738-.527c-.35-.25-.806-.272-1.203-.107-.398.165-.71.505-.781.929l-.149.894c-.09.542-.56.94-1.11.94h-1.094c-.55 0-1.019-.398-1.11-.94l-.148-.894c-.071-.424-.384-.764-.781-.93-.398-.164-.854-.142-1.204.108l-.738.527c-.447.32-1.06.269-1.45-.12l-.773-.774a1.125 1.125 0 0 1-.12-1.45l.527-.737c.25-.35.272-.806.108-1.204-.165-.397-.506-.71-.93-.78l-.894-.15c-.542-.09-.94-.56-.94-1.109v-1.094c0-.55.398-1.02.94-1.11l.894-.149c.424-.07.765-.383.93-.78.165-.398.143-.854-.108-1.204l-.526-.738a1.125 1.125 0 0 1 .12-1.45l.773-.773a1.125 1.125 0 0 1 1.45-.12l.737.527c.35.25.807.272 1.204.107.397-.165.71-.505.78-.929l.15-.894ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+ search:'m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z',
+ arrow:'m12.75 15 3-3m0 0-3-3m3 3h-7.5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+ check:'m4.5 12.75 6 6 9-13.5', play:'M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z',
+ chev:'m19.5 8.25-7.5 7.5-7.5-7.5', tag:'M9.568 3H5.25A2.25 2.25 0 0 0 3 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 0 0 5.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 0 0 9.568 3ZM6 6h.008v.008H6V6Z',
+ x:'M6 18 18 6M6 6l12 12', menu:'M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5', headph:'M3 18v-6a9 9 0 0 1 18 0v6M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z',
+ refresh:'M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99',
+};
+const I=(n,c='')=>`<svg class="i ${c}" viewBox="0 0 24 24"><path d="${P[n]}"/></svg>`;
+let ME=null, CACHE={};
+const canDo=p=>ME&&ME.perms&&(ME.perms.includes('admin')||ME.perms.includes(p));
+async function api(path, body){
+  const r = await fetch(path, body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if (r.status===401){ ME=null; renderLogin(); throw new Error('signed out'); }
+  if (r.status===409){ const d=await r.json(); if(d.setup){ ME=null; renderSetup(); throw new Error('setup'); } return d; }
+  return r.json();
+}
+function toast(msg){ const t=document.createElement('div'); t.className='toast'; t.textContent=msg; document.body.append(t); setTimeout(()=>t.remove(),3000); }
+
+/* ---------- sign in ---------- */
+async function renderLogin(msg){
+  let m={plex:false}; try{ m=await (await fetch('/api/auth/methods')).json(); }catch(e){}
+  if (m.setup) return renderSetup();
+  $('#root').innerHTML=`<div class="login"><div class="brand"><img src="/static/icon-192.png" style="width:46px;height:46px">Bookarr</div>
+   <div class="box"><div style="font-size:18px;font-weight:600;margin-bottom:6px">Sign in</div>
+   <div style="color:var(--muted);margin-bottom:18px">Request audiobooks and ebooks.</div>
+   <form onsubmit="localLogin();return false" style="display:flex;flex-direction:column;gap:10px;text-align:left">
+     <input class="f" id="lu" placeholder="Username" autocomplete="username"><input class="f" id="lp" type="password" placeholder="Password" autocomplete="current-password">
+     <button class="btn" style="justify-content:center;height:42px">Sign in</button></form>
+   ${m.plex?`<div style="color:var(--muted);margin:14px 0">or</div><button class="btn plex" onclick="plexLogin()">Sign in with Plex</button>`:''}
+   <div id="lmsg" style="color:#fca5a5;margin-top:12px">${esc(msg||'')}</div></div></div>`;
+}
+async function localLogin(){
+  const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('#lu').value,password:$('#lp').value})});
+  const d=await r.json(); if (d.ok) return boot(); $('#lmsg').textContent=d.error||'Sign in failed';
+}
+async function plexLogin(){
+  const w=window.open('about:blank','plexauth','width=600,height=720');
+  const pin=await (await fetch('/api/auth/pin',{method:'POST'})).json();
+  if (pin.error){ try{w.close()}catch(e){} return renderLogin(pin.error); }
+  w.location=pin.url;
+  for (let i=0;i<200;i++){ await new Promise(r=>setTimeout(r,1500));
+    const d=await (await fetch('/api/auth/pin/'+pin.id)).json();
+    if (d.ok){ try{w.close()}catch(e){} return boot(); }
+    if (d.error){ try{w.close()}catch(e){} return renderLogin(d.error); } }
+  renderLogin('Sign in timed out. Try again.');
+}
+if (location.hash.startsWith('#/signed-in') && window.opener) window.close();
+
+/* ---------- settings forms (shared by the setup wizard and Settings) ---------- */
+const REGIONS='us,uk,au,ca,de,fr,it,es,jp,in';
+const SEC={
+ general:{t:'General',d:'Where Bookarr looks books up.',f:[
+  ['app_url','Application URL','text','The address people use to open Bookarr, e.g. https://bookarr.example.com. Used for Plex sign-in. Leave empty to use the address in the browser.'],
+  ['audible_region','Audible store','select:'+REGIONS,'Catalogue used for search, covers, series and chapters.'],
+  ['fallback_regions','Fallback stores','list','Also searched when a book is missing from the main store. Comma separated, e.g. us, uk']]},
+ audiobookshelf:{t:'Audiobookshelf',d:'Where finished books go, and how Bookarr knows what you already have.',test:'audiobookshelf',f:[
+  ['url','URL','text','How Bookarr reaches Audiobookshelf, e.g. http://audiobookshelf:80'],
+  ['token','API key','password','In Audiobookshelf: Settings, API Keys (or Users, your user, API token).'],
+  ['library_audiobook','Audiobook library','lib','Press Test to load your libraries.'],
+  ['library_ebook','Ebook library','lib','Optional. Leave on None to turn ebooks off.'],
+  ['public_url','Public URL','text','Optional. The address users open for “Play” links, if different from the URL above.']]},
+ qbittorrent:{t:'qBittorrent',d:'Downloads from MyAnonamouse are sent here.',test:'qbittorrent',f:[
+  ['url','URL','text','Web UI address, e.g. http://qbittorrent:8080'],
+  ['username','Username','text',''],['password','Password','password',''],
+  ['category_audiobook','Audiobook category','text',''],['category_ebook','Ebook category','text',''],
+  ['save_path_audiobook','Audiobook save path','text','Optional. As qBittorrent sees it. Empty uses the category default.'],
+  ['save_path_ebook','Ebook save path','text','Optional.']]},
+ mam:{t:'MyAnonamouse',d:'Your tracker account. Follow MAM’s rules: Bookarr never gifts or sends wedges, and buys from the bonus store only if you turn it on under VIP.',test:'mam',f:[
+  ['session','Session (mam_id)','password','MAM: Preferences, Security. Create a session locked to your ASN and tick “Allow session to set dynamic seedbox”.'],
+  ['keepalive','Keep my IP registered','bool','Tells MAM your current IP once an hour (dynamic seedbox), so downloads keep working when your IP changes.']]},
+ plex:{t:'Plex',d:'Optional. Lets people sign in with Plex, like Seerr.',test:'plex',f:[
+  ['enabled','Allow “Sign in with Plex”','bool','Anyone with access to this Plex server can sign in. The server owner becomes an admin.'],
+  ['url','Plex server URL','text','e.g. http://plex:32400']]},
+ media:{t:'Media Management',d:'Folders as Bookarr sees them inside its container, and how books are named.',test:'paths',f:[
+  ['library_audiobook','Audiobook folder','text','The folder your Audiobookshelf audiobook library watches.'],
+  ['library_ebook','Ebook folder','text',''],
+  ['link_mode','Import using','select:hardlink,copy','Hard links use no extra space and keep seeding; they need downloads and library on the same filesystem. Falls back to copy.'],
+  ['path_mappings','Remote path mappings','maps','Only needed when qBittorrent sees download folders under a different path than Bookarr does.'],
+  ['folder_series','Series folder','text','Tokens: {author} {series} {seq} {title} {year} {narrator}'],
+  ['folder_standalone','Standalone folder','text',''],
+  ['file_multi','Multi-file name','text','Adds {part} for each file.'],
+  ['file_single','Single-file name','text','']]},
+ rules:{t:'Rules',d:'How Bookarr picks a release.',f:[
+  ['auto_score','Auto-grab score','number','0 to 1. Releases scoring this or higher are grabbed without asking.'],
+  ['review_score','Review score','number','Releases scoring at least this go to Wanted for you to pick.'],
+  ['clear_match','Grab clear matches','bool','Also grab a release when it is an exact title, author and length match, even under the auto-grab score.'],
+  ['retry_hours','Search again every (hours)','number',''],
+  ['audio_formats','Audio formats','list','Most preferred first.'],['ebook_formats','Ebook formats','list','Most preferred first.'],
+  ['language','Language','text','MAM language code, e.g. ENG'],
+  ['unsat_margin','Unsatisfied headroom','number','Stop grabbing when this close to your MAM unsatisfied limit.'],
+  ['chapter_lookup','Borrow chapters','bool','Add Audible chapter markers when a file has none and the running time matches.']]},
+};
+let LIBS=null;
+function field(sec,[k,label,type,help],v){
+  const id=`f-${sec}-${k}`; let inp;
+  if (type==='bool') return `<label class="fld" style="display:flex;gap:10px;align-items:flex-start"><input type="checkbox" id="${id}" ${v?'checked':''} style="margin-top:4px"><span><b>${label}</b>${help?`<br><span class="hint">${help}</span>`:''}</span></label>`;
+  if (type.startsWith('select:')) inp=`<select id="${id}">${type.slice(7).split(',').map(o=>`<option ${o===v?'selected':''}>${o}</option>`).join('')}</select>`;
+  else if (type==='lib'){ const libs=(LIBS||[]).filter(l=>l.mediaType==='book'); const opts=[['','None'],...libs.map(l=>[l.id,`${l.name} (${l.folders.join(', ')})`])];
+    if (v && !libs.some(l=>l.id===v)) opts.push([v,`Saved library ${v.slice(0,8)}…`]);
+    inp=`<select id="${id}">${opts.map(o=>`<option value="${esc(o[0])}" ${o[0]===(v||'')?'selected':''}>${esc(o[1])}</option>`).join('')}</select>`; }
+  else if (type==='maps') inp=`<div id="${id}">${(v||[]).map(mapRow).join('')}</div><button class="btn g sm" type="button" onclick="$('#${id}').insertAdjacentHTML('beforeend',mapRow({}))">Add mapping</button>`;
+  else inp=`<input class="f" id="${id}" type="${type==='password'?'password':type==='number'?'number':'text'}" ${type==='number'?'step="any"':''} value="${esc(type==='list'?(v||[]).join(', '):v??'')}" autocomplete="off">`;
+  return `<div class="fld"><b>${label}</b>${inp}${help?`<div class="hint">${help}</div>`:''}</div>`;
+}
+function mapRow(m){ return `<div class="maprow"><input class="f" placeholder="qBittorrent path, e.g. /downloads" value="${esc(m.remote||'')}"><input class="f" placeholder="Bookarr path, e.g. /data/downloads" value="${esc(m.local||'')}"><button class="btn g sm" type="button" onclick="this.parentNode.remove()">${I('x','s')}</button></div>`; }
+function form(sec,vals){ return SEC[sec].f.map(f=>field(sec,f,(vals||{})[f[0]])).join(''); }
+function readForm(sec){
+  const out={};
+  for (const [k,,type] of SEC[sec].f){ const el=$(`#f-${sec}-${k}`); if(!el) continue;
+    if (type==='bool') out[k]=el.checked;
+    else if (type==='maps') out[k]=[...el.querySelectorAll('.maprow')].map(r=>{const i=r.querySelectorAll('input'); return {remote:i[0].value.trim(),local:i[1].value.trim()};}).filter(m=>m.remote&&m.local);
+    else if (type==='number') out[k]=+el.value;
+    else out[k]=el.value; }
+  return {[sec]:out};
+}
+function secCard(sec,vals,save){
+  const s=SEC[sec];
+  return `<div class="card" style="padding:18px;margin-bottom:14px" id="card-${sec}"><div style="font-size:17px;font-weight:600">${s.t}</div>
+   <div class="hint" style="margin-bottom:6px">${s.d}</div>${form(sec,vals)}
+   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px">${save?`<button class="btn" onclick="${save}('${sec}')">Save</button>`:''}
+   ${s.test?`<button class="btn g" onclick="testSec('${sec}')">Test</button>`:''}<span id="t-${sec}" class="hint"></span></div></div>`;
+}
+async function testSec(sec, base){
+  const out=$('#t-'+sec); out.textContent='Testing…'; out.style.color='';
+  const body=sec==='paths'||sec==='media'?readForm('media'):readForm(sec);
+  const d=await api((base||(SETUP?'/api/setup/test/':'/api/settings/test/'))+(SEC[sec].test||sec),body);
+  out.textContent=(d.ok?'✓ ':'✗ ')+d.message; out.style.color=d.ok?'#86efac':'#fca5a5';
+  if (d.libraries){ LIBS=d.libraries; const keep=readForm(sec)[sec];
+    for (const k of ['library_audiobook','library_ebook']){ const el=$(`#f-${sec}-${k}`); const f=SEC[sec].f.find(x=>x[0]===k);
+      if (el) el.outerHTML=field(sec,f,keep[k]||(k==='library_audiobook'?(LIBS.find(l=>l.mediaType==='book')||{}).id:'')).match(/<select[\s\S]*<\/select>/)[0]; } }
+  return d.ok;
+}
+
+/* ---------- first run setup ---------- */
+let SETUP=null, STEP=0;
+const STEPS=[['admin','Account'],['audiobookshelf','Audiobookshelf'],['qbittorrent','qBittorrent'],['media','Folders'],['mam','MyAnonamouse'],['plex','Plex'],['done','Finish']];
+async function renderSetup(){
+  SETUP=await (await fetch('/api/setup/status')).json();
+  if (SETUP.error) { SETUP=null; return renderLogin(); }
+  if (SETUP.has_admin && STEP===0) STEP=1;
+  const [key,title]=STEPS[STEP], v=SETUP.settings;
+  let body;
+  if (key==='admin') body=SETUP.has_admin?`<div class="hint">An admin account already exists. Sign in to carry on.</div>
+     <div class="fld"><b>Username</b><input class="f" id="su"></div><div class="fld"><b>Password</b><input class="f" id="sp" type="password"></div>`:
+    `<div class="hint">Create the admin account. You can add more people later, or let them sign in with Plex.</div>
+     <div class="fld"><b>Username</b><input class="f" id="su" autocomplete="username"></div>
+     <div class="fld"><b>Password</b><input class="f" id="sp" type="password" autocomplete="new-password"><div class="hint">At least 8 characters.</div></div>`;
+  else if (key==='done') body=`<div class="hint">That's everything. ${Object.entries(SETUP.ready).map(([k,ok])=>`<div>${ok?'✓':'○'} ${esc(SEC[k]?SEC[k].t:k)}</div>`).join('')}</div>
+     <div class="hint" style="margin-top:10px">MyAnonamouse and Plex can be added later under Settings.</div>`;
+  else body=(key==='media'?form('general',v.general):'')+form(key,v[key])+(SEC[key].test?`<div style="margin-top:10px"><button class="btn g" onclick="testSec('${key}')">Test</button> <span id="t-${key}" class="hint"></span></div>`:'');
+  $('#root').innerHTML=`<div class="login"><div class="brand"><img src="/static/icon-192.png" style="width:46px;height:46px">Bookarr</div>
+   <div class="box" style="width:min(560px,94vw);text-align:left"><div class="hint">Setup · step ${STEP+1} of ${STEPS.length}</div>
+   <div style="font-size:20px;font-weight:600;margin:4px 0 10px">${title}</div>${body}
+   <div id="smsg" style="color:#fca5a5;margin-top:10px"></div>
+   <div style="display:flex;gap:8px;justify-content:space-between;margin-top:16px">
+     ${STEP>1?`<button class="btn g" onclick="STEP--;renderSetup()">Back</button>`:'<span></span>'}
+     <div style="display:flex;gap:8px">${['mam','plex'].includes(key)?`<button class="btn g" onclick="STEP++;renderSetup()">Skip</button>`:''}
+     <button class="btn" onclick="setupNext()">${key==='done'?'Finish':'Next'}</button></div></div></div></div>`;
+  if (key==='audiobookshelf' && v.audiobookshelf.url) testSec('audiobookshelf');
+}
+async function setupNext(){
+  const [key]=STEPS[STEP], msg=t=>$('#smsg').textContent=t;
+  const post=async(p,b)=>{ const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}); return r.json(); };
+  if (key==='admin'){
+    const b={username:$('#su').value.trim(),password:$('#sp').value};
+    const d=await post(SETUP.has_admin?'/api/auth/login':'/api/setup/admin',b); if(d.error) return msg(d.error);
+  } else if (key==='done'){
+    const d=await post('/api/setup/finish',{}); if(d.error) return msg(d.error);
+    SETUP=null; STEP=0; return boot();
+  } else {
+    const b=readForm(key); if (key==='media') Object.assign(b,readForm('general'));
+    const d=await post('/api/setup/save',b); if(d.error) return msg(d.error);
+  }
+  STEP++; renderSetup();
+}
+
+/* ---------- shell ---------- */
+function shell(){
+  const nav=[['#/','discover','Discover'],['#/series','stack','Series'],['#/authors','person','Authors'],['#/requests','clock','Requests']];
+  if (canDo('manage')) nav.push(['#/activity','down','Activity'],['#/wanted','eye','Wanted'],['#/blocklist','block','Blocklist']);
+  if (ME.admin) nav.push(['#/users','users','Users'],['#/settings','cog','Settings']);
+  $('#root').innerHTML=`<aside class="side" id="side"><a class="brand" href="#/"><img src="/static/icon-192.png" style="width:46px;height:46px">bookarr</a>
+   <nav class="nav">${nav.map(n=>`<a href="${n[0]}" data-r="${n[0]}">${I(n[1])}${n[2]}</a>`).join('')}</nav>
+   <div class="ver">${I('book','s')}<div><b style="color:#e5e7eb">Bookarr</b><br>v${esc(ME.version||'')}</div></div></aside>
+   <div class="main"><div class="top"><button class="ham" onclick="$('#side').classList.toggle('open')">${I('menu')}</button>
+   <label class="search">${I('search','s')}<input id="q" placeholder="Search Audiobooks & Ebooks" onkeydown="if(event.key==='Enter'&&this.value.trim())location.hash='#/search/'+enc(this.value.trim())"></label>
+   <img class="avatar" src="${esc(ME.thumb||'')}" onerror="this.style.visibility='hidden'" onclick="$('#um').classList.toggle('open')">
+   <div class="usermenu" id="um"><div style="padding:8px 10px;color:var(--muted)">${esc(ME.username)}${ME.admin?' · Owner':''}</div>${ME.local?`<a href="#" onclick="setPw(ME.id,ME.username);return false">Change password</a>`:''}<a href="#" onclick="logout();return false">Sign out</a></div></div>
+   <div class="page" id="page"></div></div>
+   <nav class="tabbar" id="tabbar">
+     <a href="#/" data-t="">${I('discover')}Discover</a>
+     <a href="#" data-t="search" onclick="event.preventDefault();openSearch()">${I('search')}Search</a>
+     <a href="#/series" data-t="series">${I('stack')}Series</a>
+     <a href="#/requests" data-t="requests">${I('clock')}Requests</a>
+     <button onclick="$('#side').classList.toggle('open')">${I('menu')}Menu</button></nav>`;
+  document.addEventListener('click',e=>{ if(!e.target.closest('.side,.tabbar,.ham')) $('#side')?.classList.remove('open'); if(!e.target.closest('.avatar,#um')) $('#um')?.classList.remove('open'); if(!e.target.closest('.dd')) document.querySelectorAll('.ddm').forEach(m=>m.classList.remove('open')); });
+}
+function openSearch(){ window.scrollTo(0,0); const q=$('#q'); q.focus(); q.select(); }
+async function logout(){ await fetch('/api/auth/logout'); ME=null; renderLogin(); }
+
+/* ---------- cards ---------- */
+function statusIcon(b){
+  if (b.own_audiobook||b.own_ebook) return `<span class="st ok"><svg viewBox="0 0 24 24"><path d="${P.check}"/></svg></span>`;
+  const r=b.req_audiobook||b.req_ebook;
+  if (r==='pending') return `<span class="st pend"><svg viewBox="0 0 24 24"><path d="${P.clock}"/></svg></span>`;
+  if (r) return `<span class="st req"><svg viewBox="0 0 24 24"><path d="${P.clock}"/></svg></span>`;
+  if (b.release && b.release>today()) return `<span class="st soon"><svg viewBox="0 0 24 24"><path d="${P.clock}"/></svg></span>`;
+  return '';
+}
+const today=()=>new Date().toISOString().slice(0,10);
+function tcard(b, opts={}){
+  if (b.asin) CACHE[b.asin]=b;
+  const href = b.asin?`#/book/${b.asin}`:'#';
+  const type = opts.type || (b.kind==='ebook'?'ebook':'audiobook');
+  return `<div><a class="tc" href="${href}" style="${opts.w?'width:'+opts.w+'px':''}"><img src="${esc(b.cover)}" loading="lazy" alt="">
+   <span class="tb ${type==='ebook'?'e':''}">${type}</span>${statusIcon(b)}
+   <div class="ov"><div class="y">${esc(opts.sub??b.year??'')}</div><div class="t">${esc(b.title)}</div></div></a>
+   ${opts.caption?`<div class="cap" style="width:${opts.w||150}px">${esc(b.title)}</div><div class="cap2" style="width:${opts.w||150}px">${esc(opts.caption)}</div>`:''}</div>`;
+}
+function statusWord(s){ return ({done:'Available',searching:'Processing',ready:'Processing',downloading:'Downloading',importing:'Importing',pending:'Pending',
+  review:'Needs review',wanted:'Not found yet',waiting:'Waiting',upcoming:'Upcoming',failed:'Failed',declined:'Declined',cancelled:'Cancelled'})[s]||s; }
+function rcard(r){
+  return `<a class="rc" href="#/book/${r.asin}"><div class="bg" style="background-image:url('${esc(r.cover)}')"></div>
+   <div class="tx"><div class="yr">${esc(r.year||'')}</div><div class="tt">${esc(r.title)}</div>
+   <div class="by">${r.user_thumb?`<img src="${esc(r.user_thumb)}">`:''}${esc(r.requested_by||'')}</div>
+   <div class="kv">Type <span class="pill ${r.kind==='ebook'?'':'requested'}" style="${r.kind==='ebook'?'background:#9333ea':''}">${r.kind}</span></div>
+   <div class="kv">Status <span class="pill ${r.status}">${statusWord(r.status)}</span></div></div>
+   <img class="p" src="${esc(r.cover)}"></a>`;
+}
+function slider(title, items, href){
+  if (!items||!items.length) return '';
+  return `<div class="sh">${href?`<a href="${href}">${esc(title)} ${I('arrow')}</a>`:esc(title)}</div><div class="slider">${items.join('')}</div>`;
+}
+
+/* ---------- request controls ---------- */
+function requestControl(b, abs){
+  const parts=[];
+  const ownA=b.own_audiobook, ownE=b.own_ebook;
+  if (ownA && abs.audiobook) parts.push(`<a class="btn g" href="${esc(abs.audiobook)}" target="_blank">${I('play','s')} Play in Audiobookshelf</a>`);
+  else if (ownE && abs.ebook) parts.push(`<a class="btn g" href="${esc(abs.ebook)}" target="_blank">${I('book','s')} Read in Audiobookshelf</a>`);
+  const can=[]; if(!ownA && !b.req_audiobook) can.push('audiobook'); if(!ownE && !b.req_ebook && ME.ebooks) can.push('ebook');
+  if (can.length){
+    const first = can[0];
+    parts.push(`<div class="dd"><button class="btn dmain" onclick="doRequest('${b.asin}',['${first}'])">${I('down','s')} Request ${first==='ebook'?'Ebook':'Audiobook'}</button>
+      ${can.length>1?`<button class="btn car" onclick="this.nextElementSibling.classList.toggle('open')">${I('chev','s')}</button>
+      <div class="ddm"><a onclick="doRequest('${b.asin}',['audiobook'])">${I('headph','s')} Audiobook</a><a onclick="doRequest('${b.asin}',['ebook'])">${I('book','s')} Ebook</a><a onclick="doRequest('${b.asin}',['audiobook','ebook'])">Both</a></div>`:''}</div>`);
+  }
+  for (const k of ['audiobook','ebook']) if (b['req_'+k] && !b['own_'+k]) parts.push(`<span class="pill ${b['req_'+k]}">${k==='ebook'?'Ebook':'Audiobook'}: ${statusWord(b['req_'+k])}</span>`);
+  return parts.join('');
+}
+async function doRequest(asin, kinds){
+  const r=await api('/api/request',{book:CACHE[asin],kinds});
+  if (r.error){ toast(r.error); return; }
+  const auto = kinds.every(k=>canDo('auto_'+k));
+  toast(r.ids&&r.ids.length?(auto?`Requested ${CACHE[asin].title}`:`Requested ${CACHE[asin].title}. Waiting for approval.`):'Already requested or in your library');
+  route(true);
+}
+
+/* ---------- pages ---------- */
+async function pDiscover(){
+  const d=await api('/api/discover');
+  if (!d.ready){ $('#page').innerHTML='<div class="empty">Building your library index… the first time takes a few minutes.</div>'; setTimeout(()=>route(true),8000); return; }
+  $('#page').innerHTML =
+    slider('Recently Added', (d.recent||[]).map(b=>tcard(b,{type:b.kind,sub:b.author})), '#/series')
+  + slider('Recent Requests', (d.requests||[]).map(rcard), '#/requests')
+  + slider('Next in Your Series', d.missing.map(b=>tcard(b,{sub:b.why})))
+  + slider('New From Your Authors', d.new.map(b=>tcard(b,{sub:b.author+' · '+b.release})))
+  + slider('Coming Soon', d.upcoming.map(b=>tcard(b,{sub:b.author+' · '+b.release})))
+  + slider('Popular Audiobooks', d.popular.map(b=>tcard(b,{sub:b.author})));
+}
+async function pSearch(q){
+  $('#q').value=q; $('#page').innerHTML='<div class="empty">Searching…</div>';
+  const r=await api('/api/search?q='+enc(q));
+  $('#page').innerHTML=`<div class="h1">Search Results</div><div style="color:var(--muted);margin-bottom:14px">“${esc(q)}”</div>`
+   +(r.length?`<div class="grid">${r.map(b=>tcard(b,{sub:b.author})).join('')}</div>`:'<div class="empty">No results.</div>');
+}
+function setBackdrop(url){ document.querySelectorAll('.backdrop').forEach(x=>x.remove()); if(!url) return;
+  const d=document.createElement('div'); d.className='backdrop'; d.innerHTML=`<div style="background-image:url('${esc(url)}')"></div>`; document.querySelector('div.main').prepend(d); }
+async function pBook(asin){
+  $('#page').innerHTML='<div class="empty">Loading…</div>';
+  const d=await api('/api/book/'+asin); const b=d.book; CACHE[b.asin]=b; const s=d.series;
+  setBackdrop(b.cover);
+  const st = (b.own_audiobook||b.own_ebook)?'<span class="pill done">Available</span>'
+    :(b.req_audiobook||b.req_ebook)?`<span class="pill ${b.req_audiobook||b.req_ebook}">${statusWord(b.req_audiobook||b.req_ebook)}</span>`
+    :(b.release>today()?'<span class="pill upcoming">Upcoming</span>':'');
+  const meta=[hm(b.minutes), b.genres&&b.genres[0], b.abridged?'Abridged':''].filter(Boolean).join(' | ');
+  const fact=(k,v)=>v?`<div class="f"><b>${k}</b><span>${v}</span></div>`:'';
+  const have=k=>b['own_'+k]?'<span class="pill done">Available</span>':b['req_'+k]?`<span class="pill ${b['req_'+k]}">${statusWord(b['req_'+k])}</span>`:'<span style="color:var(--muted)">Not requested</span>';
+  $('#page').innerHTML=`<div class="detail"><div class="dh"><img class="poster" src="${esc(b.cover)}">
+    <div class="ti">${st}<h1>${esc(b.title)} ${b.year?`<small>(${esc(b.year)})</small>`:''}</h1><div class="sub">${esc(meta)}</div></div>
+    <div class="acts">${requestControl(b,d.abs||{})}${canDo('monitor')&&s?`<a class="btn g" href="#/series/${s.asin}" title="Monitor series">${I('eye','s')}</a>`:''}</div></div>
+   <div class="dbody"><div class="l">${b.subtitle?`<p class="tagline">${esc(b.subtitle)}</p>`:''}
+     <h2 class="ov">Overview</h2><div class="desc">${esc(b.description)||'No description.'}</div>
+     <div class="crew"><div><b>Author</b><a href="#/author/${enc(b.author)}" style="color:#d1d5db">${esc(b.authors.join(', '))}</a></div>
+       ${b.narrator?`<div><b>Narrator</b><span>${esc(b.narrator)}</span></div>`:''}
+       ${b.series?`<div><b>Series</b><a href="#/series/${b.series_asin}" style="color:#d1d5db">${esc(b.series)}${b.series_seq?' #'+esc(b.series_seq):''}</a></div>`:''}
+       ${b.publisher?`<div><b>Publisher</b><span>${esc(b.publisher)}</span></div>`:''}</div>
+     <div class="tags">${(b.genres||[]).map(g=>`<span class="tag">${I('tag','s')}${esc(g)}</span>`).join('')}</div></div>
+   <div class="r"><div class="facts">${b.rating?`<div class="rt">⭐ ${b.rating} <span style="color:var(--muted);font-weight:400">${b.ratings} ratings</span></div>`:''}
+     ${fact('Status', b.release>today()?'Upcoming':'Released')}${fact('Release Date', esc(b.release))}${fact('Length', hm(b.minutes))}
+     ${fact('Format', b.abridged?'Abridged':'Unabridged')}${fact('Language', esc((b.language||'english').replace(/^./,c=>c.toUpperCase())))}
+     ${fact('Publisher', esc(b.publisher))}${fact('Audiobook', have('audiobook'))}${fact('Ebook', have('ebook'))}</div></div></div>
+   ${s?`<a class="coll" href="#/series/${s.asin}"><div class="bg" style="background-image:url('${esc(s.books[0]?.cover||b.cover)}')"></div>
+     <div><div style="color:#d1d5db;font-size:13px">Part of the series</div><h3>${esc(s.title)}</h3><div style="color:#d1d5db">${s.books.filter(x=>x.own_audiobook).length} of ${s.books.length} in your library</div></div>
+     <span class="btn g">View</span></a>`:''}
+   ${s?slider(s.title, s.books.map(x=>tcard(x,{sub:'Book '+(x.series_seq||'?')})), '#/series/'+s.asin):''}
+   ${slider('More by '+b.author, (d.more||[]).map(x=>tcard(x,{sub:x.year})), '#/author/'+enc(b.author))}</div>`;
+}
+function monitorCtl(type,key,name,m){
+  if (!canDo('monitor')) return '';
+  if (m) return `<span class="pill done">${I('eye','s')} Monitored · ${m.kinds.join(' + ')}</span> <button class="btn sm red" onclick="unmonitor(${m.id})">Stop monitoring</button>`;
+  return `<div class="dd"><button class="btn dmain" onclick="monitor('${type}','${esc(key)}','${esc(name)}',['audiobook'])">${I('eye','s')} ${type==='series'?'Monitor Series':'Monitor New Releases'}</button>
+   <button class="btn car" onclick="this.nextElementSibling.classList.toggle('open')">${I('chev','s')}</button>
+   <div class="ddm"><a onclick="monitor('${type}','${esc(key)}','${esc(name)}',['audiobook'])">${I('headph','s')} Audiobooks</a><a onclick="monitor('${type}','${esc(key)}','${esc(name)}',['ebook'])">${I('book','s')} Ebooks</a><a onclick="monitor('${type}','${esc(key)}','${esc(name)}',['audiobook','ebook'])">Both</a></div></div>`;
+}
+async function monitor(type,key,name,kinds){ await api('/api/monitor',{type,key,name,kinds}); toast(`Monitoring ${name}`); setTimeout(()=>route(true),1500); }
+async function unmonitor(id){ await api(`/api/monitors/${id}/delete`,{}); route(true); }
+async function pSeries(asin){
+  $('#page').innerHTML='<div class="empty">Loading…</div>';
+  const s=await api('/api/series/'+asin); const have=s.books.filter(b=>b.own_audiobook).length;
+  setBackdrop(s.books[0]?.cover);
+  const missing=s.books.filter(b=>!b.own_audiobook && !b.req_audiobook && !(b.release>today()));
+  $('#page').innerHTML=`<div class="detail"><div class="dh"><img class="poster" src="${esc(s.books[0]?.cover||'')}">
+   <div class="ti">${have===s.books.length?'<span class="pill done">Available</span>':have?'<span class="pill done" style="background:#15803d">Partially Available</span>':''}
+   <h1>${esc(s.title)}</h1><div class="sub">${s.books.length} books | ${have} in your library | ${esc(s.books[0]?.author||'')}</div></div>
+   <div class="acts">${missing.length?`<button class="btn" onclick="reqAll()">${I('down','s')} Request ${missing.length} Missing</button>`:''}${monitorCtl('series',s.asin,s.title,s.monitor)}</div></div>
+   <div class="sh" style="margin-top:28px">Books</div><div class="grid">${s.books.map(b=>tcard(b,{sub:'Book '+(b.series_seq||'?')+' · '+b.year,caption:'Book '+(b.series_seq||'?')+(b.release>today()?' · '+b.release:'')})).join('')}</div></div>`;
+  window.reqAll=async()=>{ for(const b of missing){ CACHE[b.asin]=b; await api('/api/request',{book:b,kinds:['audiobook']}); } toast(`Requested ${missing.length} books`); route(true); };
+}
+async function pAuthor(name){
+  $('#page').innerHTML='<div class="empty">Loading…</div>';
+  const a=await api('/api/author?name='+enc(name));
+  $('#page').innerHTML=`<div class="dh" style="align-items:center">${a.abs&&a.abs.image?`<img class="poster" style="border-radius:50%;width:170px;height:170px" src="/img/author/${a.abs.id}">`:''}
+   <div class="ti"><h1>${esc(a.name)}</h1><div class="sub">${a.abs?a.abs.books+' in your library · ':''}${a.books.length} audiobooks</div>
+   <div class="desc" style="margin-top:10px;max-width:900px">${esc((a.bio||'').replace(/<[^>]+>/g,' ').slice(0,900))}</div></div>
+   <div class="acts">${monitorCtl('author',a.name,a.name,a.monitor)}</div></div>
+   <div class="sh" style="margin-top:26px">Books</div><div class="grid">${a.books.map(b=>tcard(b,{sub:(b.series?b.series+' #'+b.series_seq+' · ':'')+b.year,caption:(b.series?b.series+' #'+b.series_seq:'')+(b.series?' · ':'')+b.year})).join('')}</div>`;
+}
+async function pSeriesList(){
+  const d=await api('/api/library');
+  if (!d.ready){ $('#page').innerHTML='<div class="empty">Building your library index…</div>'; setTimeout(()=>route(true),8000); return; }
+  $('#page').innerHTML=`<div class="h1">Series</div><div style="color:var(--muted);margin-bottom:14px">${d.series.length} series in your library</div>
+   <div class="grid">${d.series.map(s=>`<div><a class="tc" href="#/series/${s.asin}"><img src="${esc(s.cover)}" loading="lazy">
+     <span class="tb">${s.have}/${s.total}</span>${s.have>=s.total?`<span class="st ok"><svg viewBox="0 0 24 24"><path d="${P.check}"/></svg></span>`:''}
+     <div class="ov"><div class="y">${esc(s.author)}</div><div class="t">${esc(s.title)}</div></div></a>
+     <div class="cap">${esc(s.title)}</div><div class="sbar"><i style="width:${Math.round(100*s.have/Math.max(1,s.total))}%"></i></div></div>`).join('')}</div>`;
+}
+async function pAuthors(){
+  const d=await api('/api/library');
+  $('#page').innerHTML=`<div class="h1">Authors</div><div style="color:var(--muted);margin-bottom:14px">${d.authors.length} authors in your library</div>
+   <div class="people">${d.authors.map(a=>`<a class="person" href="#/author/${enc(a.name)}"><img src="${a.image?'/img/author/'+a.id:''}" loading="lazy" onerror="this.style.visibility='hidden'">
+     <div style="font-weight:600">${esc(a.name)}</div><div style="color:var(--muted);font-size:12px">${a.books} books</div></a>`).join('')}</div>`;
+}
+function reqItem(r, actions){
+  return `<div class="ri"><div class="bg" style="background-image:url('${esc(r.cover)}')"></div>
+   <a href="#/book/${r.asin}"><img class="p" src="${esc(r.cover)}"></a>
+   <div class="c1"><div style="color:#d1d5db;font-size:12px">${esc(r.year||'')}</div><a class="tt" href="#/book/${r.asin}">${esc(r.title)}</a>
+     <div style="color:var(--muted);font-size:13px">${esc(r.author)}${r.series?' · '+esc(r.series)+(r.series_seq?' #'+esc(r.series_seq):''):''}</div>
+     ${r.status==='downloading'?`<div class="bar"><i style="width:${(r.progress*100).toFixed(0)}%"></i></div>`:''}
+     ${r.status==='review'&&canDo('manage')?`<div class="cands">${r.candidates.map(c=>`<div><span style="flex:1">${esc(c.title)} <span style="color:var(--muted)">· ${esc(c.narrators.join(', '))} · ${esc(c.filetype)} · ${esc(c.size)} · ${c.seeders} seeds · score ${c.score}</span></span><button class="btn sm" onclick="act(${r.id},'pick',{tid:${c.tid}})">Use</button></div>`).join('')}</div>`:''}</div>
+   <div class="c2"><div>Status <span class="pill ${r.status}">${statusWord(r.status)}</span></div>
+     <div>Type <span class="pill" style="background:${r.kind==='ebook'?'#9333ea':'#3b82f6'}">${r.kind}</span></div>
+     <div class="by">Requested ${new Date(r.created*1000).toLocaleDateString()} by ${r.user_thumb?`<img src="${esc(r.user_thumb)}">`:''}${esc(r.requested_by||'')}</div>
+     <div style="color:var(--muted)">${esc(r.detail||'')}</div></div>
+   <div class="c3">${actions(r)}</div></div>`;
+}
+async function act(id,a,body){ await api(`/api/requests/${id}/${a}`,body||{}); route(true); }
+let RF='all';
+async function pRequests(){
+  const rows=await api('/api/requests');
+  const groups={all:()=>true,pending:r=>r.status==='pending',processing:r=>['searching','ready','downloading','importing','waiting','review'].includes(r.status),
+    available:r=>r.status==='done',unavailable:r=>['wanted','failed','declined','upcoming'].includes(r.status)};
+  const shown=rows.filter(r=>r.status!=='cancelled').filter(groups[RF]);
+  const acts=r=>{const b=[];
+    if (canDo('manage')&&r.status==='pending') b.push(`<button class="btn sm green" onclick="act(${r.id},'approve')">${I('check','s')} Approve</button>`,`<button class="btn sm red" onclick="act(${r.id},'decline')">${I('x','s')} Decline</button>`);
+    if (canDo('manage')&&['wanted','failed','review'].includes(r.status)) b.push(`<button class="btn sm g" onclick="act(${r.id},'retry')">${I('refresh','s')} Retry</button>`);
+    if (!['done','declined'].includes(r.status)) b.push(`<button class="btn sm g" onclick="act(${r.id},'cancel')">Cancel</button>`);
+    return b.join('');};
+  $('#page').innerHTML=`<div class="filters"><div class="h1" style="margin:0">Requests</div>
+   <select onchange="RF=this.value;route(true)">${Object.keys(groups).map(k=>`<option value="${k}" ${RF===k?'selected':''}>${k[0].toUpperCase()+k.slice(1)}</option>`).join('')}</select></div>
+   ${shown.length?shown.map(r=>reqItem(r,acts)).join(''):'<div class="empty">No requests.</div>'}`;
+}
+async function pActivity(tab){
+  tab=tab||'queue'; const d=await api('/api/activity');
+  const tabs=`<div class="tabs">${[['queue','Queue ('+d.queue.length+')'],['history','History']].map(t=>`<a href="#/activity/${t[0]}" class="${tab===t[0]?'on':''}">${t[1]}</a>`).join('')}</div>`;
+  const body = tab==='queue'
+    ? (d.queue.length?d.queue.map(r=>reqItem(r,r=>`${r.tid?`<button class="btn sm red" onclick="act(${r.id},'block')">${I('block','s')} Block &amp; search</button>`:''}<button class="btn sm g" onclick="act(${r.id},'cancel')">Cancel</button>`)).join(''):'<div class="empty">Nothing downloading right now.</div>')
+    : `<div class="card"><table><tr><th>Date</th><th>Book</th><th>Event</th><th>Detail</th></tr>${d.history.map(h=>`<tr><td>${new Date(h.at*1000).toLocaleString()}</td><td>${esc(h.title)} <span style="color:var(--muted)">${h.kind}</span></td><td><span class="pill ${h.event.split(' ')[0]}">${esc(h.event)}</span></td><td style="color:var(--muted)">${esc(h.detail)}</td></tr>`).join('')}</table></div>`;
+  $('#page').innerHTML='<div class="h1">Activity</div>'+tabs+body;
+}
+async function pWanted(){
+  const d=await api('/api/wanted');
+  const acts=r=>{const b=[];
+    if (r.status==='pending') b.push(`<button class="btn sm green" onclick="act(${r.id},'approve')">Approve</button>`);
+    if (['wanted','failed','review'].includes(r.status)) b.push(`<button class="btn sm" onclick="act(${r.id},'retry')">${I('search','s')} Search now</button>`);
+    b.push(`<button class="btn sm g" onclick="act(${r.id},'cancel')">Remove</button>`); return b.join('');};
+  $('#page').innerHTML=`<div class="h1">Wanted</div><div style="color:var(--muted)">Requested but not in the library yet: not on MyAnonamouse yet, needing a pick, waiting for approval, or not released.</div>
+   <div class="sh">Missing &amp; Upcoming</div>${d.requests.map(r=>reqItem(r,acts)).join('')||'<div class="empty">Nothing wanted.</div>'}
+   <div class="sh">Monitored</div><div class="card"><table><tr><th>Name</th><th>Watching for</th><th>Formats</th><th>Last checked</th><th></th></tr>
+   ${d.monitors.map(m=>`<tr><td><a href="${m.type==='series'?'#/series/'+m.key:'#/author/'+enc(m.name)}" style="font-weight:600">${esc(m.name)}</a></td><td>${m.type==='series'?'Every missing book + new ones':'New releases'}</td>
+     <td>${JSON.parse(m.kinds).join(', ')}</td><td>${m.last_check?new Date(m.last_check*1000).toLocaleString():'never'}</td><td><button class="btn sm red" onclick="unmonitor(${m.id})">Stop</button></td></tr>`).join('')||'<tr><td colspan="5" style="color:var(--muted)">Nothing monitored yet. Open a series or author and press Monitor.</td></tr>'}</table></div>`;
+}
+async function pBlocklist(){
+  const d=await api('/api/activity');
+  $('#page').innerHTML=`<div class="h1">Blocklist</div><div style="color:var(--muted);margin-bottom:14px">Releases Bookarr will never grab again.</div>
+   <div class="card"><table><tr><th>Release</th><th>Reason</th><th>Blocked</th></tr>${d.blocklist.map(b=>`<tr><td>${esc(b.title)}</td><td style="color:var(--muted)">${esc(b.reason)}</td><td>${new Date(b.at*1000).toLocaleDateString()}</td></tr>`).join('')||'<tr><td colspan="3" style="color:var(--muted)">Nothing blocked.</td></tr>'}</table></div>`;
+}
+const PERM_LIST=[['request','Request','Can request audiobooks and ebooks'],['auto_audiobook','Auto-approve audiobooks','Audiobook requests download without your approval'],
+  ['auto_ebook','Auto-approve ebooks','Ebook requests download without your approval'],['manage','Manage requests','Approve or decline everyone\'s requests, pick editions, retry'],
+  ['monitor','Monitor series and authors','Turn on automatic downloading for a whole series or author']];
+function permEditor(prefix, perms, limit, days){
+  return PERM_LIST.map(p=>`<label style="display:flex;gap:10px;align-items:flex-start;margin:10px 0"><input type="checkbox" id="${prefix}-${p[0]}" ${perms.includes(p[0])?'checked':''} style="margin-top:4px">
+    <span><b>${p[1]}</b><br><span style="color:var(--muted);font-size:13px">${p[2]}</span></span></label>`).join('')
+   +`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px">Request limit <input class="f" id="${prefix}-ql" type="number" min="0" style="width:80px" value="${limit||0}"> books every
+     <input class="f" id="${prefix}-qd" type="number" min="1" style="width:70px" value="${days||7}"> days <span style="color:var(--muted)">(0 = unlimited)</span></div>`;
+}
+function readPerms(prefix){ return {perms:PERM_LIST.map(p=>p[0]).filter(k=>$(`#${prefix}-${k}`).checked), quota_limit:+$(`#${prefix}-ql`).value, quota_days:+$(`#${prefix}-qd`).value}; }
+async function pUsers(edit){
+  const u=await api('/api/users');
+  if (edit){
+    const x=u.find(y=>String(y.id)===String(edit)); if(!x) return route();
+    const perms=JSON.parse(x.perms||'[]');
+    $('#page').innerHTML=`<div class="h1" style="display:flex;gap:12px;align-items:center"><img src="${esc(x.thumb)}" style="width:44px;height:44px;border-radius:50%" onerror="this.style.visibility='hidden'">${esc(x.username)}</div>
+     <div class="tabs"><a class="on">Permissions</a></div>
+     ${x.admin?'<div class="card" style="padding:18px">Owner: has every permission.</div>':`<div class="card" style="padding:18px">${permEditor('pe',perms,x.quota_limit,x.quota_days)}
+       <div style="margin-top:16px;display:flex;gap:8px"><button class="btn" onclick="savePerms(${x.id})">Save Changes</button><a class="btn g" href="#/users">Cancel</a></div></div>`}`;
+    return;
+  }
+  const label=x=>x.admin?'Owner':(()=>{const p=JSON.parse(x.perms||'[]'); return [p.includes('manage')?'Manager':'', (p.includes('auto_audiobook')||p.includes('auto_ebook'))?'Auto-approve':'', !p.includes('request')?'No requests':''].filter(Boolean).join(' · ')||'User';})();
+  $('#page').innerHTML=`<div class="h1">Users</div><div style="color:var(--muted);margin-bottom:14px">Create accounts here, or turn on Plex sign-in under Settings, Services. New users get the default permissions from Settings.</div>
+   <div class="card" style="padding:14px 18px;margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><b>New user</b>
+     <input class="f" id="nu" placeholder="Username" style="width:180px"><input class="f" id="np" type="password" placeholder="Password (8+)" style="width:180px" autocomplete="new-password">
+     <button class="btn" onclick="createUser()">Create</button></div>
+   <div class="card"><table><tr><th>User</th><th>Requests</th><th>Type</th><th>Role</th><th>Limit</th><th>Joined</th><th></th></tr>
+   ${u.map(x=>`<tr><td><div style="display:flex;gap:10px;align-items:center"><img src="${esc(x.thumb)}" style="width:36px;height:36px;border-radius:50%" onerror="this.style.visibility='hidden'"><b>${esc(x.username)}</b></div></td>
+     <td>${x.requests}</td><td>${x.local?'<span class="pill" style="background:#4f46e5;color:#fff">Local User</span>':'<span class="pill" style="background:#e5a00d;color:#111">Plex User</span>'}</td><td>${label(x)}</td>
+     <td>${x.admin||!x.quota_limit?'Unlimited':x.quota_limit+' / '+x.quota_days+'d'}</td><td>${new Date(x.created*1000).toLocaleDateString()}</td>
+     <td style="white-space:nowrap">${x.admin?'':`<a class="btn sm" href="#/users/${x.id}">Edit</a> `}<button class="btn g sm" onclick="setPw(${x.id},'${esc(x.username)}')">Password</button>
+       ${x.id===ME.id?'':` <button class="btn g sm" onclick="delUser(${x.id},'${esc(x.username)}')">Delete</button>`}</td></tr>`).join('')}</table></div>`;
+}
+async function createUser(){ const d=await api('/api/users/create',{username:$('#nu').value.trim(),password:$('#np').value}); if(d.error) return toast(d.error); toast('User created'); route(true); }
+async function setPw(id,name){ const pw=prompt(`New password for ${name} (8+ characters)`); if(!pw) return; const d=await api(`/api/users/${id}/password`,{password:pw}); toast(d.error||'Password set'); route(true); }
+async function delUser(id,name){ if(!confirm(`Delete ${name}? Their requests stay.`)) return; const d=await api(`/api/users/${id}/delete`,{}); toast(d.error||'Deleted'); route(true); }
+async function savePerms(id){ await api('/api/users',{id,...readPerms('pe')}); toast('Permissions saved'); location.hash='#/users'; }
+async function pSettings(tab){
+  tab=tab||'general';
+  const [s,c]=await Promise.all([api('/api/status'),api('/api/settings')]); const v=c.settings, m=s.mam||{}, k=s.keepalive||{};
+  const T=[['general','General'],['services','Services'],['media','Media Management'],['rules','Rules'],['vip','VIP'],['logs','Logs'],['about','About']];
+  const tabs=`<div class="tabs" style="overflow-x:auto">${T.map(t=>`<a href="#/settings/${t[0]}" class="${tab===t[0]?'on':''}" style="white-space:nowrap">${t[1]}</a>`).join('')}</div>`;
+  let body='';
+  if (tab==='general') body=secCard('general',v.general,'saveSec')+`<div class="card" style="padding:18px;margin-bottom:14px"><div style="font-size:17px;font-weight:600">Default permissions</div>
+     <div class="hint">What new users get, whether you create them or they sign in with Plex.</div>
+     ${permEditor('dp', v.users.default_perms, v.users.default_quota_limit, v.users.default_quota_days)}
+     <div style="margin-top:12px"><button class="btn" onclick="saveDefaults()">Save</button></div></div>`;
+  else if (tab==='services') body=`<div class="card" style="padding:14px 18px;margin-bottom:14px">MyAnonamouse: ${m.error?'⚠️ '+esc(m.error):m.username?`signed in as <b>${esc(m.username)}</b> (${esc(m.classname||'')}) · ratio ${esc(m.ratio??'?')} · unsatisfied ${esc(m.unsat??'?')} of ${esc(m.unsat_limit??'?')}`:'not connected'}
+     <div class="hint">IP registration: ${esc(k.msg||'not checked yet')} ${esc(k.ip||'')} · qBittorrent ${esc(s.qbit||'not contacted yet')}</div></div>`
+     +['audiobookshelf','qbittorrent','mam','plex'].map(x=>secCard(x,v[x],'saveSec')).join('');
+  else if (tab==='media') body=secCard('media',v.media,'saveSec');
+  else if (tab==='rules') body=secCard('rules',v.rules,'saveSec');
+  else if (tab==='vip') body=`<div class="card" style="padding:18px;margin-bottom:14px"><div style="font-size:17px;font-weight:600">VIP and ratio</div>
+     <div style="color:#d1d5db;margin:6px 0">VIP until <b>${esc(m.vip_until||'?')}</b> (MAM time) · ${esc(m.seedbonus??'?')} bonus points · ${esc(m.wedges??'?')} wedges · ratio <b>${esc(m.ratio??'?')}</b></div>
+     <label style="display:block;margin:8px 0"><input type="checkbox" id="vod" ${v.vip.vip_on_demand?'checked':''}> Buy VIP when a requested book is only available as a VIP release</label>
+     <label style="display:block;margin:8px 0"><input type="checkbox" id="vkt" ${v.vip.vip_keep_topped?'checked':''}> Keep VIP topped up (buys when under 7 days left)</label>
+     <label style="display:block;margin:8px 0"><input type="checkbox" id="vwd" ${v.vip.use_wedges?'checked':''}> Use a freeleech wedge on downloads that aren't already free (never on VIP releases while you're VIP; MAM gives no refunds)</label>
+     <label style="display:block;margin:8px 0"><input type="checkbox" id="vrg" ${v.vip.ratio_guard?'checked':''}> Protect my ratio: buy 50 GiB upload credit when it drops under <input class="f" id="vrm" style="width:70px;display:inline-block" type="number" step="0.1" value="${v.vip.ratio_min}"></label>
+     <div class="hint">MAM only sells VIP above a 2.0 ratio, so Bookarr buys 50 GiB of upload credit first when needed.</div>
+     <div style="display:flex;gap:8px;align-items:center;margin-top:8px">Never spend below <input class="f" id="vfl" style="width:120px" type="number" value="${v.vip.points_floor}"> points
+       <button class="btn" onclick="saveVip()">Save</button></div>
+     <div class="hint" style="margin-top:8px">Uses MAM's bonus store API (duration “max”, up to 90 days). Each kind of purchase is tried at most once a day and never retried. Gifts and wedge sending are never automated.</div></div>`;
+  else if (tab==='logs') body=`<div class="card" style="padding:14px"><pre>${esc((s.log||[]).slice().reverse().join('\n'))}</pre></div>`;
+  else if (tab==='about') body=`<div class="card" style="padding:18px;margin-bottom:14px"><div class="facts" style="border:0">
+     <div class="f"><b>Version</b><span>${esc(s.version)}</span></div><div class="f"><b>Library index</b><span>${s.library_built?new Date(s.library_built*1000).toLocaleString():'not built yet'}</span></div>
+     <div class="f"><b>API key</b><span>${esc(c.api_key_hint)} (in config.json; LAN only)</span></div></div>
+     <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn g" onclick="api('/api/refresh',{}).then(()=>toast('Rebuilding in the background'))">${I('refresh','s')} Rebuild library index</button>
+     <button class="btn g" onclick="if(confirm('Make a new API key? Scripts using the old one will stop working.'))api('/api/settings/api-key',{}).then(()=>route(true))">New API key</button></div></div>`;
+  $('#page').innerHTML='<div class="h1">Settings</div>'+tabs+body;
+  if (tab==='services' && s.ready.audiobookshelf && !LIBS) testSec('audiobookshelf');
+}
+async function saveSec(sec){ const d=await api('/api/settings',readForm(sec)); if(d.error) return toast(d.error); toast(SEC[sec].t+' saved'); }
+async function saveVip(){ await api('/api/settings',{vip:{vip_on_demand:$('#vod').checked, vip_keep_topped:$('#vkt').checked, points_floor:+$('#vfl').value, use_wedges:$('#vwd').checked, ratio_guard:$('#vrg').checked, ratio_min:+$('#vrm').value}}); toast('VIP settings saved'); }
+async function saveDefaults(){ const d=readPerms('dp'); await api('/api/settings',{users:{default_perms:d.perms, default_quota_limit:d.quota_limit, default_quota_days:d.quota_days}}); toast('Defaults saved'); }
+
+/* ---------- router ---------- */
+async function route(refresh){
+  if (!ME) return;
+  const h=location.hash.slice(2), seg=h.split('/'), p=seg[0], a=decodeURIComponent(seg.slice(1).join('/'));
+  document.querySelectorAll('.nav a').forEach(x=>x.classList.toggle('on', x.dataset.r==='#/'+p || (!p&&x.dataset.r==='#/')));
+  document.querySelectorAll('.tabbar a').forEach(x=>x.classList.toggle('on', x.dataset.t===p));
+  $('#side')?.classList.remove('open');
+  if (refresh!==true) setBackdrop(null);
+  try{
+    const pages={'':pDiscover,search:pSearch,book:pBook,series:a?pSeries:pSeriesList,authors:pAuthors,author:pAuthor,requests:pRequests,
+      activity:pActivity,wanted:pWanted,blocklist:pBlocklist,users:pUsers,settings:pSettings};
+    await (pages[p]||pDiscover)(a);
+  }catch(e){ if(ME) $('#page').innerHTML=`<div class="empty">${esc(e.message)}</div>`; }
+  if (refresh!==true) window.scrollTo(0,0);
+}
+async function boot(){ try{ ME=await api('/api/me'); }catch(e){ return; } shell(); route(); }
+window.addEventListener('hashchange',()=>route());
+setInterval(()=>{ const h=location.hash; if(ME&&(h.startsWith('#/activity')||h.startsWith('#/requests'))) route(true); },10000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(()=>{});
+boot();
+</script>
+</body>
+</html>
