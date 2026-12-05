@@ -57,10 +57,15 @@ UA = "Bookarr/1.0 (home library)"
 
 
 
-def _req(url, data=None, headers=None, method=None, timeout=60, raw=False):
+MAX_RESPONSE = 50 * 1024 * 1024     # no torrent, NZB or search reply is anywhere near this
+
+
+def _req(url, data=None, headers=None, method=None, timeout=60, raw=False, limit=MAX_RESPONSE):
     req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": UA, **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        body = r.read()
+        body = r.read(limit + 1)
+    if len(body) > limit:
+        raise RuntimeError(f"reply from {urllib.parse.urlparse(url).hostname} is larger than {limit // 1048576} MB")
     return body if raw else json.loads(body or b"null")
 
 
@@ -484,6 +489,11 @@ def _link(src, dst):
 def import_files(kind, req, content_path, host=""):
     """Hard link the finished download into the library with the standard names. Returns rel path."""
     src = Path(map_path(content_path, host))
+    real = src.resolve()
+    for forbidden in (CONFIG_DIR, library_dir("audiobook"), library_dir("ebook")):
+        f = Path(forbidden).resolve()
+        if real.is_relative_to(f) or f.is_relative_to(real):        # inside, or a parent of, our folders
+            raise RuntimeError(f"refusing to import from {src}: the download client reported a path inside Bookarr's own folders")
     if not src.exists():
         raise RuntimeError(f"download not found at {src}. Check Settings > Media > path mappings")
     files = [src] if src.is_file() else sorted((p for p in src.rglob("*") if p.is_file()),

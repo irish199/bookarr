@@ -1043,7 +1043,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/setup/save" and method == "POST":
             if not q("SELECT id FROM users WHERE admin=1"):
                 return self.send({"error": "create the admin account first"}, 400)
-            config.update(clean_settings(body))
+            try:
+                config.update(clean_settings(body))
+            except (ValueError, TypeError) as e:
+                return self.send({"error": f"invalid setting: {e}"}, 400)
             return self.send({"ok": True, "ready": config.ready()})
         if p == "/api/setup/finish" and method == "POST":
             u = self.user()

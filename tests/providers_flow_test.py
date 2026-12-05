@@ -248,5 +248,24 @@ try:
 except ValueError:
     check("unknown client type refused", True)
 
+# 6: security regressions (OWASP review of 1.1)
+pr = indexers.by_id("pr1")
+for link in ("http://169.254.169.254/latest/meta-data", "file:///etc/passwd", "http://evil.example/x.torrent"):
+    try:
+        indexers.safe_link(pr, link); check(f"download link refused: {link}", False)
+    except indexers.IndexerError:
+        check(f"download link refused: {link}", True)
+check("download link on the indexer's own host allowed", indexers.safe_link(pr, BASE + "/pr/dl/1") == BASE + "/pr/dl/1")
+check("magnet links allowed", indexers.safe_link(pr, "magnet:?xt=urn:btih:abc").startswith("magnet:"))
+try:
+    core._req(BASE + "/nz/api?t=caps&apikey=NZKEY", raw=True, limit=10); check("oversized reply refused", False)
+except RuntimeError as e:
+    check("oversized reply refused", "larger than" in str(e))
+for bad in (os.environ["CONFIG_DIR"], str(LIB / "audiobooks"), "/"):
+    try:
+        core.import_files("audiobook", dict(row(rid)), bad); check(f"import from {bad} refused", False)
+    except RuntimeError as e:
+        check(f"import from {bad} refused", "refusing" in str(e), str(e)[:60])
+
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 (in development)
+## 1.1.0 (2026-12-06)
 
 Indexers and download clients, Sonarr style:
 
@@ -14,6 +14,13 @@ Indexers and download clients, Sonarr style:
    download is blocklisted and Bookarr searches again.
 5. Remote path mappings can be limited to one host.
 6. Settings from 1.0 move over automatically (your MyAnonamouse session becomes an indexer, qBittorrent a client).
+
+Security (OWASP review of the new code):
+
+1. Download links from Torznab and Prowlarr are only fetched from the indexer's own host (SSRF).
+2. Replies from indexers and download clients are size limited.
+3. Imports refuse paths inside Bookarr's config or library folders, whatever a download client reports.
+4. Indexer API keys are masked in settings and never reach the browser; release names are always escaped.
 
 ## 1.0.1 (2026-12-06)
 

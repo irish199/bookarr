@@ -287,20 +287,32 @@ class Newznab(_Feed):
     protocol = "usenet"
 
     def download(self, cand, wedge=False):
-        data = self._api({"t": "get", "id": cand["guid"]}, raw=True, timeout=60) if cand.get("guid") else core._req(cand["_link"], raw=True, timeout=60)
+        data = self._api({"t": "get", "id": cand["guid"]}, raw=True, timeout=60) if cand.get("guid") \
+            else core._req(safe_link(self.cfg, cand["_link"]), raw=True, timeout=60, limit=20 * 1048576)
         if isinstance(data, ET.Element) or b"<nzb" not in data[:5000]:
             raise IndexerError(f"{self.name}: didn't return an NZB")
         return "nzb", data
+
+
+def safe_link(cfg, link):
+    """Download links come from the indexer's reply. Only fetch http(s) links on the indexer's own host
+    (Prowlarr and Jackett proxy every download), so a bad indexer can't make Bookarr call other machines."""
+    if link.startswith("magnet:"):
+        return link
+    u, home = urllib.parse.urlparse(link), urllib.parse.urlparse(cfg.get("url") or "")
+    if u.scheme not in ("http", "https") or not u.hostname or u.hostname.lower() != (home.hostname or "").lower():
+        raise IndexerError(f"{cfg.get('name')}: refused a download link on another host ({u.hostname or u.scheme})")
+    return link
 
 
 class Torznab(_Feed):
     protocol = "torrent"
 
     def download(self, cand, wedge=False):
-        link = cand["_link"]
+        link = safe_link(self.cfg, cand["_link"])
         if link.startswith("magnet:"):
             return "magnet", link.encode()
-        data = core._req(link, raw=True, timeout=60)
+        data = core._req(link, raw=True, timeout=60, limit=20 * 1048576)
         if not data.startswith(b"d"):
             raise IndexerError(f"{self.name}: didn't return a .torrent file")
         return "torrent", data
@@ -348,10 +360,10 @@ class Prowlarr(Base):
         return out
 
     def download(self, cand, wedge=False):
-        link = cand["_link"]
+        link = safe_link(self.cfg, cand["_link"])
         if link.startswith("magnet:"):
             return "magnet", link.encode()
-        data = core._req(link, raw=True, timeout=60)
+        data = core._req(link, raw=True, timeout=60, limit=20 * 1048576)
         if cand["protocol"] == "usenet":
             if b"<nzb" not in data[:5000]:
                 raise IndexerError(f"{self.name}: didn't return an NZB")
