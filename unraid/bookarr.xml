@@ -4,20 +4,23 @@
   <Repository>ghcr.io/irish199/bookarr:latest</Repository>
   <Registry>https://github.com/irish199/bookarr/pkgs/container/bookarr</Registry>
   <Network>bridge</Network>
+  <MyIP/>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
   <Support>https://github.com/irish199/bookarr/issues</Support>
   <Project>https://github.com/irish199/bookarr</Project>
-  <Overview>Request audiobooks and ebooks (Seerr style), download them from MyAnonamouse with qBittorrent, and file them into Audiobookshelf (Sonarr style). Open the web UI after starting to run the setup wizard.</Overview>
+  <Overview>Seerr and Sonarr for audiobooks and ebooks. Search the Audible catalogue, request books, and Bookarr finds them on MyAnonamouse, downloads them with qBittorrent and files them into Audiobookshelf with clean names, metadata and chapters. Hard link imports keep torrents seeding with no extra space. Series and author monitoring, Wanted list, local accounts plus optional Sign in with Plex, per user permissions and request limits, and installable as a phone app.[br][br]Open the web UI after starting to run the setup wizard. Mount ONE share holding both downloads and your book folders at /data, and give qBittorrent the same /data path, so hard links work.</Overview>
   <Category>Downloaders: MediaApp:Books</Category>
   <WebUI>http://[IP]:[PORT:8767]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/irish199/unraid-templates/main/templates/bookarr.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/irish199/bookarr/main/app/static/icon-512.png</Icon>
+  <Requires>A MyAnonamouse account, qBittorrent (Web UI enabled) and Audiobookshelf. Plex is optional.</Requires>
   <ExtraParams>--restart unless-stopped</ExtraParams>
-  <Config Name="Web UI" Target="8767" Default="8767" Mode="tcp" Description="" Type="Port" Display="always" Required="true" Mask="false">8767</Config>
+  <Config Name="Web UI" Target="8767" Default="8767" Mode="tcp" Description="Web interface port" Type="Port" Display="always" Required="true" Mask="false">8767</Config>
   <Config Name="Config" Target="/config" Default="/mnt/user/appdata/bookarr" Mode="rw" Description="Settings and database" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bookarr</Config>
-  <Config Name="Data" Target="/data" Default="/mnt/user/data/" Mode="rw" Description="One share holding downloads and your audiobook/ebook folders, so imports can hard link. Mount it at the same path in qBittorrent." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/data/</Config>
-  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
-  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
-  <Config Name="UMASK" Target="UMASK" Default="000" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">000</Config>
-  <Config Name="TZ" Target="TZ" Default="Etc/UTC" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">Etc/UTC</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/data/" Mode="rw" Description="One share holding downloads and your audiobook/ebook folders, so imports can hard link. Mount the same share at /data in qBittorrent." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/data/</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User that owns imported files (99 = nobody)" Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group that owns imported files (100 = users)" Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="UMASK" Target="UMASK" Default="000" Mode="" Description="Permission mask for new files" Type="Variable" Display="advanced" Required="false" Mask="false">000</Config>
+  <Config Name="TZ" Target="TZ" Default="Etc/UTC" Mode="" Description="Time zone for logs" Type="Variable" Display="advanced" Required="false" Mask="false">Etc/UTC</Config>
 </Container>
