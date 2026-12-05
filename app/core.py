@@ -527,6 +527,8 @@ def import_files(kind, req, content_path):
     files = [src] if src.is_file() else sorted((p for p in src.rglob("*") if p.is_file()),
                                                key=lambda p: natkey(str(p.relative_to(src))))
     dest, rel = target_dir(kind, req)
+    if not dest.resolve().is_relative_to(library_dir(kind).resolve()):
+        raise RuntimeError(f"refusing to import outside the library folder: {rel}")
     tok = dict(title=req["title"], author=clean_author(req["author"]), series=req.get("series") or "",
                seq=seqfmt(req.get("series_seq")) or "", year=req.get("year") or "",
                narrator=(req.get("torrent_narrators") or "").split(",")[0].strip())

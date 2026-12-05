@@ -74,7 +74,15 @@ for col, decl in (("perms", "TEXT"), ("quota_limit", "INTEGER DEFAULT 0"), ("quo
 for row in db.execute("SELECT id, auto_approve FROM users WHERE perms IS NULL").fetchall():
     p = ["request"] + (["auto_audiobook", "auto_ebook"] if row[1] else [])
     db.execute("UPDATE users SET perms=? WHERE id=?", (json.dumps(p), row[0]))
+# session tokens are stored as SHA-256 hashes; convert any older raw tokens in place
+for (tok,) in db.execute("SELECT token FROM sessions WHERE length(token) != 64").fetchall():
+    db.execute("UPDATE sessions SET token=? WHERE token=?", (hashlib.sha256(tok.encode()).hexdigest(), tok))
 db.commit()
+for _f in ("bookarr.db", "bookarr.db-wal", "bookarr.db-shm", "catalog.db"):
+    try:
+        os.chmod(core.CONFIG_DIR / _f, 0o600)   # holds password hashes and sessions
+    except OSError:
+        pass
 
 PERMS = {"request": "Request books", "auto_audiobook": "Auto-approve audiobooks", "auto_ebook": "Auto-approve ebooks",
          "manage": "Manage requests", "monitor": "Monitor series and authors"}
@@ -656,6 +664,13 @@ def hash_password(pw, salt=None):
     return f"pbkdf2_sha256$240000${salt}${dk.hex()}"
 
 
+DUMMY_HASH = None   # set below, used to keep sign in timing equal for unknown usernames
+
+
+def tok_hash(tok):
+    return hashlib.sha256(tok.encode()).hexdigest()
+
+
 def check_password(pw, stored):
     try:
         _, iters, salt, digest = (stored or "").split("$")
@@ -758,9 +773,22 @@ def test_service(name, body):
     return {"ok": False, "message": "unknown service"}
 
 
+# Inline script/style are needed by the single-file UI; everything else is locked to this origin.
+# Covers come from Audible's CDN and avatars from Plex, hence https: images.
+CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+       "form-action 'self'; object-src 'none'")
+LOGIN_FAILS = collections.defaultdict(list)   # username -> failure times
+PINS = {}                                     # Plex pin id -> (browser nonce, created)
+
+
+DUMMY_HASH = hash_password(secrets.token_hex(8))
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Bookarr/" + VERSION
+    server_version = "Bookarr"
     sys_version = ""
+    timeout = 60          # drop clients that stall mid-request
 
     def log_message(self, *a):
         pass
@@ -773,6 +801,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Content-Security-Policy", CSP)
+        if self.https():
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -780,7 +812,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def body(self):
         n = int(self.headers.get("Content-Length") or 0)
-        if n > MAX_BODY:
+        if n < 0 or n > MAX_BODY:
             raise ValueError("request too large")
         return json.loads(self.rfile.read(n) or b"{}")
 
@@ -805,14 +837,14 @@ class Handler(BaseHTTPRequestHandler):
         tok = self.session_token()
         if tok:
             rows = q("SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.created>?",
-                     tok, time.time() - SESSION_DAYS * 86400)
+                     tok_hash(tok), time.time() - SESSION_DAYS * 86400)
             if rows:
                 return rows[0]
         return None
 
     def start_session(self, uid, username):
         tok = secrets.token_urlsafe(32)
-        q("INSERT INTO sessions VALUES (?,?,?)", tok, uid, time.time())
+        q("INSERT INTO sessions VALUES (?,?,?)", tok_hash(tok), uid, time.time())
         log(f"{username} signed in")
         secure = "; Secure" if self.https() else ""
         return {"Set-Cookie": f"bk_session={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_DAYS * 86400}{secure}"}
@@ -830,9 +862,20 @@ class Handler(BaseHTTPRequestHandler):
     def first_run(self, method, p, body):
         if config.get("setup_complete"):
             return self.send({"error": "setup is already complete"}, 403)
+        has_admin = bool(q("SELECT id FROM users WHERE admin=1"))
+        u = self.user()
+        is_admin = bool(u and u["admin"])
+        # Before an admin exists only the status and "create admin" calls work; after that, everything
+        # needs the admin's session (no settings changes or test calls from strangers mid-setup).
+        if p == "/api/setup/status" and has_admin and not is_admin:
+            return self.send({"setup": True, "version": VERSION, "has_admin": True, "signed_in": False})
+        if p not in ("/api/setup/status", "/api/setup/admin") and not is_admin:
+            return self.send({"error": "create or sign in to the admin account first"}, 401)
         if p == "/api/setup/status":
+            if not has_admin:
+                return self.send({"setup": True, "version": VERSION, "has_admin": False, "signed_in": False})
             return self.send({"setup": True, "version": VERSION, "settings": config.public(), "ready": config.ready(),
-                              "has_admin": bool(q("SELECT id FROM users WHERE admin=1"))})
+                              "has_admin": True, "signed_in": True})
         if p.startswith("/api/setup/test/") and method == "POST":
             return self.send(test_service(p.rsplit("/", 1)[1], body))
         if p == "/api/setup/admin" and method == "POST":
@@ -873,7 +916,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({"status": "ok", "version": VERSION, "setup_complete": bool(config.get("setup_complete"))})
         if method == "GET" and (p.startswith("/static/") or p in ("/sw.js", "/manifest.webmanifest", "/favicon.ico")):
             return self.static(p)
-        body = self.body() if method == "POST" else {}
+        if method == "POST":
+            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                return self.send({"error": "expected JSON"}, 415)
+            origin = self.headers.get("Origin")
+            if origin and urlparse(origin).netloc != (self.headers.get("X-Forwarded-Host") or self.headers.get("Host")):
+                return self.send({"error": "cross-site request refused"}, 403)
+        try:
+            body = self.body() if method == "POST" else {}
+        except (ValueError, UnicodeDecodeError) as e:
+            return self.send({"error": "request too large" if "large" in str(e) else "invalid JSON"},
+                             413 if "large" in str(e) else 400)
+        if not isinstance(body, dict):
+            return self.send({"error": "invalid JSON"}, 400)
         if p.startswith("/api/setup/"):
             return self.first_run(method, p, body)
         if p.startswith("/api/auth/"):
@@ -970,12 +1025,20 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/request":
                 try:
                     force = bool(body.get("replace")) and can(user, "manage")   # re-download a book you already have
-                    ids = [add_request(body["book"], k, user, force=force) for k in body.get("kinds") or ["audiobook"]]
+                    asin = str((body.get("book") or {}).get("asin") or "")
+                    book = catalog.book(asin) if ASIN_RE.match(asin) else None
+                    if not book:
+                        return self.send({"error": "unknown book"}, 400)
+                    ids = [add_request(book, k, user, force=force) for k in body.get("kinds") or ["audiobook"]]
                 except PermissionError as e:
                     return self.send({"error": str(e)}, 403)
                 return self.send({"ids": [i for i in ids if i]})
             if p == "/api/monitor" and can(user, "monitor"):
-                kinds = json.dumps(body.get("kinds") or ["audiobook"])
+                if body.get("type") not in ("series", "author") or not isinstance(body.get("name"), str) \
+                        or not 0 < len(body["name"]) <= 200 or not isinstance(body.get("key"), str) \
+                        or (body["type"] == "series" and not ASIN_RE.match(body["key"])):
+                    return self.send({"error": "bad monitor"}, 400)
+                kinds = json.dumps([k for k in (body.get("kinds") or ["audiobook"]) if k in KINDS] or ["audiobook"])
                 key = body["key"] if body["type"] == "series" else body["key"].lower()
                 q("INSERT OR REPLACE INTO monitors (type, key, name, kinds, user_id, created, last_check) VALUES (?,?,?,?,?,?,0)",
                   body["type"], key, body["name"], kinds, user["id"], time.time())
@@ -1037,11 +1100,13 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 4 and parts[:2] == ["api", "users"] and parts[3] in ("password", "delete"):
                 uid = int(parts[2])
                 if parts[3] == "password" and (admin or uid == user["id"]):
-                    pw = body.get("password") or ""
+                    pw = str(body.get("password") or "")
+                    if uid == user["id"] and user.get("password_hash") and not check_password(str(body.get("current") or ""), user["password_hash"]):
+                        return self.send({"error": "Your current password is wrong."}, 403)
                     if len(pw) < 8:
                         return self.send({"error": "8+ characters please"}, 400)
                     q("UPDATE users SET password_hash=?, local=1 WHERE id=?", hash_password(pw), uid)
-                    q("DELETE FROM sessions WHERE user_id=? AND token!=?", uid, self.session_token() or "")
+                    q("DELETE FROM sessions WHERE user_id=? AND token!=?", uid, tok_hash(self.session_token() or ""))
                     return self.send({"ok": True})
                 if parts[3] == "delete" and admin and uid != user["id"]:
                     q("DELETE FROM sessions WHERE user_id=?", uid)
@@ -1081,11 +1146,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({"local": True, "plex": bool(config.get("plex.enabled") and config.get("plex.url")),
                               "setup": not config.get("setup_complete"), "version": VERSION})
         if p == "/api/auth/login" and method == "POST":
-            name, pw = _str(body.get("username")), body.get("password") or ""
+            name, pw = _str(body.get("username"))[:100], str(body.get("password") or "")[:200]
+            key = name.lower()
+            fails = [t for t in LOGIN_FAILS[key] if time.time() - t < 900]
+            LOGIN_FAILS[key] = fails
+            if len(fails) >= 10:
+                return self.send({"error": "Too many failed attempts for this account. Try again in 15 minutes."}, 429)
             rows = q("SELECT * FROM users WHERE lower(username)=lower(?) AND password_hash IS NOT NULL", name)
-            if not rows or not check_password(pw, rows[0]["password_hash"]):
+            ok = check_password(pw, rows[0]["password_hash"] if rows else DUMMY_HASH)   # same work either way
+            if not rows or not ok:
+                LOGIN_FAILS[key].append(time.time())
+                log(f"failed sign in for {name[:40]!r} from {ip}")
                 time.sleep(1)   # slow down guessing
                 return self.send({"error": "Wrong username or password."}, 401)
+            LOGIN_FAILS.pop(key, None)
             return self.send({"ok": True}, headers=self.start_session(rows[0]["id"], rows[0]["username"]))
         if p == "/api/auth/pin" and method == "POST":
             if not config.get("plex.enabled"):
@@ -1094,11 +1168,22 @@ class Handler(BaseHTTPRequestHandler):
             if not base:
                 host = re.sub(r"[^A-Za-z0-9.:-]", "", self.headers.get("Host") or f"localhost:{PORT}")
                 base = f"{'https' if self.https() else 'http'}://{host}"
-            return self.send(plexauth.new_pin(base.rstrip("/") + "/#/signed-in"))
+            pin = plexauth.new_pin(base.rstrip("/") + "/#/signed-in")
+            nonce = secrets.token_urlsafe(24)
+            for k in [k for k, v in PINS.items() if time.time() - v[1] > 900]:
+                PINS.pop(k, None)
+            PINS[str(pin["id"])] = (nonce, time.time())
+            secure = "; Secure" if self.https() else ""
+            return self.send(pin, headers={"Set-Cookie": f"bk_pin={nonce}; Path=/api/auth/; HttpOnly; SameSite=Lax; Max-Age=900{secure}"})
         if p.startswith("/api/auth/pin/") and method == "GET":
             if not config.get("plex.enabled"):
                 return self.send({"error": "Plex sign-in is turned off"}, 403)
-            token = plexauth.check_pin(p.rsplit("/", 1)[1])
+            pin_id = p.rsplit("/", 1)[1]
+            nonce = next((v for k, _, v in (c.strip().partition("=") for c in (self.headers.get("Cookie") or "").split(";")) if k == "bk_pin"), "")
+            saved = PINS.get(pin_id)
+            if not pin_id.isdigit() or not saved or not secrets.compare_digest(saved[0], nonce):
+                return self.send({"error": "This sign in wasn't started in this browser. Try again."}, 403)
+            token = plexauth.check_pin(pin_id)
             if not token:
                 return self.send({"waiting": True})
             try:
@@ -1116,11 +1201,12 @@ class Handler(BaseHTTPRequestHandler):
                 q("INSERT INTO users (plex_id, username, thumb, admin, auto_approve, created, perms, quota_limit, quota_days) VALUES (?,?,?,?,?,?,?,?,?)",
                   who["plex_id"], who["username"], who["thumb"], int(who["admin"]), int(who["admin"]), time.time(), perms, ql, qd)
             uid = q("SELECT id FROM users WHERE plex_id=?", who["plex_id"])[0]["id"]
+            PINS.pop(pin_id, None)
             return self.send({"ok": True}, headers=self.start_session(uid, who["username"]))
         if p == "/api/auth/logout":
             tok = self.session_token()
             if tok:
-                q("DELETE FROM sessions WHERE token=?", tok)
+                q("DELETE FROM sessions WHERE token=?", tok_hash(tok))
             return self.send({"ok": True}, headers={"Set-Cookie": "bk_session=; Path=/; Max-Age=0"})
         return self.send({"error": "not found"}, 404)
 
