@@ -1,5 +1,6 @@
 .git
 .github
+tests
 shots
 docs
 **/__pycache__

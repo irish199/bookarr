@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.1 (2026-12-06)
+
+Security fixes from an OWASP Top 10 review (thanks to testing on a live install):
+
+1. First run setup can only be changed by the admin it creates; test buttons no longer reachable by strangers (SSRF).
+2. Plex sign in is tied to the browser that started it.
+3. Fixed stored XSS in user names and monitors; monitor input is validated.
+4. Requests look the book up again instead of trusting details sent by the browser.
+5. CSRF: POSTs must be JSON from the same origin.
+6. Per account sign in lockout; equal timing for unknown usernames; failed sign ins are logged.
+7. Content-Security-Policy, HSTS (behind HTTPS) and Permissions-Policy headers; version hidden.
+8. Session tokens stored hashed; database files owner only; request size and timeouts enforced.
+9. Imports can't write outside the library folder; changing your own password needs the current one.
+10. Base image pinned, Dependabot enabled, security probe runs in CI.
+
+Bookarr fixes: author initials and roles are normalised, series numbers use Audible's real sequence,
+unnumbered editions are listed once, and the unsatisfied limit guard fails closed.
+
 ## 1.0.0 (2026-12-05)
 
 First public release.

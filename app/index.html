@@ -153,6 +153,7 @@ pre{white-space:pre-wrap;font-size:12px;color:#d1d5db;max-height:420px;overflow:
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const jsq=v=>esc(JSON.stringify(String(v??'')));   // a JS/CSS string literal that is safe inside an HTML attribute
 const enc=encodeURIComponent, hm=m=>m?`${Math.floor(m/60)}h ${m%60}m`:'';
 const P={
  discover:'M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456Z',
@@ -202,7 +203,7 @@ async function localLogin(){
 }
 async function plexLogin(){
   const w=window.open('about:blank','plexauth','width=600,height=720');
-  const pin=await (await fetch('/api/auth/pin',{method:'POST'})).json();
+  const pin=await (await fetch('/api/auth/pin',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
   if (pin.error){ try{w.close()}catch(e){} return renderLogin(pin.error); }
   w.location=pin.url;
   for (let i=0;i<200;i++){ await new Promise(r=>setTimeout(r,1500));
@@ -304,7 +305,7 @@ const STEPS=[['admin','Account'],['audiobookshelf','Audiobookshelf'],['qbittorre
 async function renderSetup(){
   SETUP=await (await fetch('/api/setup/status')).json();
   if (SETUP.error) { SETUP=null; return renderLogin(); }
-  if (SETUP.has_admin && STEP===0) STEP=1;
+  if (SETUP.has_admin && SETUP.signed_in===false) STEP=0; else if (SETUP.has_admin && STEP===0) STEP=1;
   const [key,title]=STEPS[STEP], v=SETUP.settings;
   let body;
   if (key==='admin') body=SETUP.has_admin?`<div class="hint">An admin account already exists. Sign in to carry on.</div>
@@ -387,7 +388,7 @@ function tcard(b, opts={}){
 function statusWord(s){ return ({done:'Available',searching:'Processing',ready:'Processing',downloading:'Downloading',importing:'Importing',pending:'Pending',
   review:'Needs review',wanted:'Not found yet',waiting:'Waiting',upcoming:'Upcoming',failed:'Failed',declined:'Declined',cancelled:'Cancelled'})[s]||s; }
 function rcard(r){
-  return `<a class="rc" href="#/book/${r.asin}"><div class="bg" style="background-image:url('${esc(r.cover)}')"></div>
+  return `<a class="rc" href="#/book/${r.asin}"><div class="bg" style="background-image:url(${jsq(r.cover)})"></div>
    <div class="tx"><div class="yr">${esc(r.year||'')}</div><div class="tt">${esc(r.title)}</div>
    <div class="by">${r.user_thumb?`<img src="${esc(r.user_thumb)}">`:''}${esc(r.requested_by||'')}</div>
    <div class="kv">Type <span class="pill ${r.kind==='ebook'?'':'requested'}" style="${r.kind==='ebook'?'background:#9333ea':''}">${r.kind}</span></div>
@@ -442,7 +443,7 @@ async function pSearch(q){
    +(r.length?`<div class="grid">${r.map(b=>tcard(b,{sub:b.author})).join('')}</div>`:'<div class="empty">No results.</div>');
 }
 function setBackdrop(url){ document.querySelectorAll('.backdrop').forEach(x=>x.remove()); if(!url) return;
-  const d=document.createElement('div'); d.className='backdrop'; d.innerHTML=`<div style="background-image:url('${esc(url)}')"></div>`; document.querySelector('div.main').prepend(d); }
+  const d=document.createElement('div'); d.className='backdrop'; d.innerHTML=`<div style="background-image:url(${jsq(url)})"></div>`; document.querySelector('div.main').prepend(d); }
 async function pBook(asin){
   $('#page').innerHTML='<div class="empty">Loading…</div>';
   const d=await api('/api/book/'+asin); const b=d.book; CACHE[b.asin]=b; const s=d.series;
@@ -467,7 +468,7 @@ async function pBook(asin){
      ${fact('Status', b.release>today()?'Upcoming':'Released')}${fact('Release Date', esc(b.release))}${fact('Length', hm(b.minutes))}
      ${fact('Format', b.abridged?'Abridged':'Unabridged')}${fact('Language', esc((b.language||'english').replace(/^./,c=>c.toUpperCase())))}
      ${fact('Publisher', esc(b.publisher))}${fact('Audiobook', have('audiobook'))}${fact('Ebook', have('ebook'))}</div></div></div>
-   ${s?`<a class="coll" href="#/series/${s.asin}"><div class="bg" style="background-image:url('${esc(s.books[0]?.cover||b.cover)}')"></div>
+   ${s?`<a class="coll" href="#/series/${s.asin}"><div class="bg" style="background-image:url(${jsq(s.books[0]?.cover||b.cover)})"></div>
      <div><div style="color:#d1d5db;font-size:13px">Part of the series</div><h3>${esc(s.title)}</h3><div style="color:#d1d5db">${s.books.filter(x=>x.own_audiobook).length} of ${s.books.length} in your library</div></div>
      <span class="btn g">View</span></a>`:''}
    ${s?slider(s.title, s.books.map(x=>tcard(x,{sub:'Book '+(x.series_seq||'?')})), '#/series/'+s.asin):''}
@@ -476,9 +477,9 @@ async function pBook(asin){
 function monitorCtl(type,key,name,m){
   if (!canDo('monitor')) return '';
   if (m) return `<span class="pill done">${I('eye','s')} Monitored · ${m.kinds.join(' + ')}</span> <button class="btn sm red" onclick="unmonitor(${m.id})">Stop monitoring</button>`;
-  return `<div class="dd"><button class="btn dmain" onclick="monitor('${type}','${esc(key)}','${esc(name)}',['audiobook'])">${I('eye','s')} ${type==='series'?'Monitor Series':'Monitor New Releases'}</button>
+  return `<div class="dd"><button class="btn dmain" onclick="monitor(${jsq(type)},${jsq(key)},${jsq(name)},['audiobook'])">${I('eye','s')} ${type==='series'?'Monitor Series':'Monitor New Releases'}</button>
    <button class="btn car" onclick="this.nextElementSibling.classList.toggle('open')">${I('chev','s')}</button>
-   <div class="ddm"><a onclick="monitor('${type}','${esc(key)}','${esc(name)}',['audiobook'])">${I('headph','s')} Audiobooks</a><a onclick="monitor('${type}','${esc(key)}','${esc(name)}',['ebook'])">${I('book','s')} Ebooks</a><a onclick="monitor('${type}','${esc(key)}','${esc(name)}',['audiobook','ebook'])">Both</a></div></div>`;
+   <div class="ddm"><a onclick="monitor(${jsq(type)},${jsq(key)},${jsq(name)},['audiobook'])">${I('headph','s')} Audiobooks</a><a onclick="monitor(${jsq(type)},${jsq(key)},${jsq(name)},['ebook'])">${I('book','s')} Ebooks</a><a onclick="monitor(${jsq(type)},${jsq(key)},${jsq(name)},['audiobook','ebook'])">Both</a></div></div>`;
 }
 async function monitor(type,key,name,kinds){ await api('/api/monitor',{type,key,name,kinds}); toast(`Monitoring ${name}`); setTimeout(()=>route(true),1500); }
 async function unmonitor(id){ await api(`/api/monitors/${id}/delete`,{}); route(true); }
@@ -519,7 +520,7 @@ async function pAuthors(){
      <div style="font-weight:600">${esc(a.name)}</div><div style="color:var(--muted);font-size:12px">${a.books} books</div></a>`).join('')}</div>`;
 }
 function reqItem(r, actions){
-  return `<div class="ri"><div class="bg" style="background-image:url('${esc(r.cover)}')"></div>
+  return `<div class="ri"><div class="bg" style="background-image:url(${jsq(r.cover)})"></div>
    <a href="#/book/${r.asin}"><img class="p" src="${esc(r.cover)}"></a>
    <div class="c1"><div style="color:#d1d5db;font-size:12px">${esc(r.year||'')}</div><a class="tt" href="#/book/${r.asin}">${esc(r.title)}</a>
      <div style="color:var(--muted);font-size:13px">${esc(r.author)}${r.series?' · '+esc(r.series)+(r.series_seq?' #'+esc(r.series_seq):''):''}</div>
@@ -564,7 +565,7 @@ async function pWanted(){
   $('#page').innerHTML=`<div class="h1">Wanted</div><div style="color:var(--muted)">Requested but not in the library yet: not on MyAnonamouse yet, needing a pick, waiting for approval, or not released.</div>
    <div class="sh">Missing &amp; Upcoming</div>${d.requests.map(r=>reqItem(r,acts)).join('')||'<div class="empty">Nothing wanted.</div>'}
    <div class="sh">Monitored</div><div class="card"><table><tr><th>Name</th><th>Watching for</th><th>Formats</th><th>Last checked</th><th></th></tr>
-   ${d.monitors.map(m=>`<tr><td><a href="${m.type==='series'?'#/series/'+m.key:'#/author/'+enc(m.name)}" style="font-weight:600">${esc(m.name)}</a></td><td>${m.type==='series'?'Every missing book + new ones':'New releases'}</td>
+   ${d.monitors.map(m=>`<tr><td><a href="${m.type==='series'?'#/series/'+enc(m.key):'#/author/'+enc(m.name)}" style="font-weight:600">${esc(m.name)}</a></td><td>${m.type==='series'?'Every missing book + new ones':'New releases'}</td>
      <td>${JSON.parse(m.kinds).join(', ')}</td><td>${m.last_check?new Date(m.last_check*1000).toLocaleString():'never'}</td><td><button class="btn sm red" onclick="unmonitor(${m.id})">Stop</button></td></tr>`).join('')||'<tr><td colspan="5" style="color:var(--muted)">Nothing monitored yet. Open a series or author and press Monitor.</td></tr>'}</table></div>`;
 }
 async function pBlocklist(){
@@ -602,11 +603,11 @@ async function pUsers(edit){
    ${u.map(x=>`<tr><td><div style="display:flex;gap:10px;align-items:center"><img src="${esc(x.thumb)}" style="width:36px;height:36px;border-radius:50%" onerror="this.style.visibility='hidden'"><b>${esc(x.username)}</b></div></td>
      <td>${x.requests}</td><td>${x.local?'<span class="pill" style="background:#4f46e5;color:#fff">Local User</span>':'<span class="pill" style="background:#e5a00d;color:#111">Plex User</span>'}</td><td>${label(x)}</td>
      <td>${x.admin||!x.quota_limit?'Unlimited':x.quota_limit+' / '+x.quota_days+'d'}</td><td>${new Date(x.created*1000).toLocaleDateString()}</td>
-     <td style="white-space:nowrap">${x.admin?'':`<a class="btn sm" href="#/users/${x.id}">Edit</a> `}<button class="btn g sm" onclick="setPw(${x.id},'${esc(x.username)}')">Password</button>
-       ${x.id===ME.id?'':` <button class="btn g sm" onclick="delUser(${x.id},'${esc(x.username)}')">Delete</button>`}</td></tr>`).join('')}</table></div>`;
+     <td style="white-space:nowrap">${x.admin?'':`<a class="btn sm" href="#/users/${x.id}">Edit</a> `}<button class="btn g sm" onclick="setPw(${+x.id},${jsq(x.username)})">Password</button>
+       ${x.id===ME.id?'':` <button class="btn g sm" onclick="delUser(${+x.id},${jsq(x.username)})">Delete</button>`}</td></tr>`).join('')}</table></div>`;
 }
 async function createUser(){ const d=await api('/api/users/create',{username:$('#nu').value.trim(),password:$('#np').value}); if(d.error) return toast(d.error); toast('User created'); route(true); }
-async function setPw(id,name){ const pw=prompt(`New password for ${name} (8+ characters)`); if(!pw) return; const d=await api(`/api/users/${id}/password`,{password:pw}); toast(d.error||'Password set'); route(true); }
+async function setPw(id,name){ let current=''; if(id===ME.id&&ME.local){ current=prompt('Your current password'); if(current===null) return; } const pw=prompt(`New password for ${name} (8+ characters)`); if(!pw) return; const d=await api(`/api/users/${id}/password`,{password:pw,current}); toast(d.error||'Password set'); route(true); }
 async function delUser(id,name){ if(!confirm(`Delete ${name}? Their requests stay.`)) return; const d=await api(`/api/users/${id}/delete`,{}); toast(d.error||'Deleted'); route(true); }
 async function savePerms(id){ await api('/api/users',{id,...readPerms('pe')}); toast('Permissions saved'); location.hash='#/users'; }
 async function pSettings(tab){
