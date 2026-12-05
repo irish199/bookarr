@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0 (in development)
+
+Indexers and download clients, Sonarr style:
+
+1. **Indexers** page: add as many as you like, each with a priority and a Test button. Types: MyAnonamouse,
+   Prowlarr (searches all your Prowlarr indexers at once), Newznab (any Usenet indexer, with presets) and
+   Torznab (any torrent tracker through Prowlarr or Jackett). Options for minimum age, retention and maximum size.
+2. **Download Clients** page: qBittorrent, Transmission, Deluge, SABnzbd and NZBGet, each with a priority,
+   categories and a Test button.
+3. Usenet support end to end: search, pick, send to SABnzbd or NZBGet, import, clean up.
+4. Preferred protocol (torrent, Usenet or best score), and Sonarr's failed download handling: a failed
+   download is blocklisted and Bookarr searches again.
+5. Remote path mappings can be limited to one host.
+6. Settings from 1.0 move over automatically (your MyAnonamouse session becomes an indexer, qBittorrent a client).
+
 ## 1.0.1 (2026-12-06)
 
 Security fixes from an OWASP Top 10 review (thanks to testing on a live install):

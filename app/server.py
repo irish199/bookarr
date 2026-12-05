@@ -16,8 +16,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import catalog
+import clients
 import config
 import core
+import indexers
 import plexauth
 from version import VERSION
 
@@ -57,9 +59,11 @@ CREATE TABLE IF NOT EXISTS monitors (id INTEGER PRIMARY KEY AUTOINCREMENT, type 
 CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER, title TEXT,
     kind TEXT, event TEXT, detail TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS blocklist (tid INTEGER PRIMARY KEY, title TEXT, reason TEXT, at REAL);
+CREATE TABLE IF NOT EXISTS release_blocklist (key TEXT PRIMARY KEY, title TEXT, indexer TEXT, reason TEXT, at REAL);
 """)
 for col, decl in (("user_id", "INTEGER"), ("series_asin", "TEXT"), ("release", "TEXT"),
-                  ("torrent_narrators", "TEXT")):
+                  ("torrent_narrators", "TEXT"), ("protocol", "TEXT"), ("release_key", "TEXT"), ("indexer_id", "TEXT"),
+                  ("client_id", "TEXT"), ("download_id", "TEXT")):
     try:
         db.execute(f"ALTER TABLE requests ADD COLUMN {col} {decl}")
     except sqlite3.OperationalError:
@@ -74,6 +78,10 @@ for col, decl in (("perms", "TEXT"), ("quota_limit", "INTEGER DEFAULT 0"), ("quo
 for row in db.execute("SELECT id, auto_approve FROM users WHERE perms IS NULL").fetchall():
     p = ["request"] + (["auto_audiobook", "auto_ebook"] if row[1] else [])
     db.execute("UPDATE users SET perms=? WHERE id=?", (json.dumps(p), row[0]))
+# version 3 (indexer and client lists): old MAM blocklist rows and in-flight torrents get the new keys
+db.execute("INSERT OR IGNORE INTO release_blocklist (key, title, indexer, reason, at) SELECT 'mam:' || tid, title, 'MyAnonamouse', reason, at FROM blocklist")
+db.execute("UPDATE requests SET release_key='mam:' || tid WHERE tid IS NOT NULL AND release_key IS NULL")
+db.execute("UPDATE requests SET protocol='torrent', download_id=hash WHERE hash IS NOT NULL AND download_id IS NULL")
 # session tokens are stored as SHA-256 hashes; convert any older raw tokens in place
 for (tok,) in db.execute("SELECT token FROM sessions WHERE length(token) != 64").fetchall():
     db.execute("UPDATE sessions SET token=? WHERE token=?", (hashlib.sha256(tok.encode()).hexdigest(), tok))
@@ -106,7 +114,7 @@ def can(user, perm):
 
 
 log_lines = collections.deque(maxlen=300)
-state = {"mam": {}, "keepalive": {}, "qbit": "", "last_keepalive": 0, "last_user": 0}
+state = {"mam": {}, "keepalive": {}, "clients": {}, "last_keepalive": 0, "last_user": 0}
 VIP_DEFAULTS = config.DEFAULTS["vip"]
 VIP_MIN_RATIO = 2.0   # MAM won't sell VIP below this ratio
 
@@ -466,98 +474,215 @@ def add_request(book, kind, user, by_monitor=False, force=False):
 
 # ---------------------------------------------------------------- worker steps
 
+def public_row(r, show_candidates=True):
+    """A request for the browser: candidates parsed, private fields (download links with API keys) removed."""
+    r = dict(r)
+    cands = json.loads(r.get("candidates") or "[]") if show_candidates else []
+    r["candidates"] = [{k: v for k, v in c.items() if not k.startswith("_")} for c in cands]
+    return r
+
+
 def blocked():
-    return {r["tid"] for r in q("SELECT tid FROM blocklist")}
+    return {r["key"] for r in q("SELECT key FROM release_blocklist")}
+
+
+def block(r, cand_or_key, reason):
+    key = cand_or_key if isinstance(cand_or_key, str) else cand_or_key.get("key")
+    if key:
+        c = cand_or_key if isinstance(cand_or_key, dict) else {}
+        q("INSERT OR REPLACE INTO release_blocklist VALUES (?,?,?,?,?)", key, c.get("release") or r.get("torrent_title"),
+          c.get("indexer_name") or "", reason, time.time())
+
+
+def fit(c):
+    """Indexer options (Sonarr's Minimum Age, Retention, Maximum Size)."""
+    o = config.get("indexer_options") or {}
+    mb = core._size_mb(c.get("size"))
+    if int(o.get("maximum_size") or 0) and mb > int(o["maximum_size"]):
+        return False
+    if c["protocol"] == "usenet" and c.get("age_days") is not None:
+        if int(o.get("retention") or 0) and c["age_days"] > int(o["retention"]):
+            return False
+        if int(o.get("minimum_age") or 0) and c["age_days"] * 1440 < int(o["minimum_age"]):
+            return False
+    return True
+
+
+def find_releases(r):
+    """Search every enabled indexer. Returns (ranked candidates, errors)."""
+    book, results, errors = dict(r), [], []
+    have = {p for p in ("torrent", "usenet") if clients.for_protocol(p)}
+    for cfg in indexers.configured():
+        try:
+            results += indexers.get(cfg).search(r["kind"], book)
+        except Exception as e:
+            errors.append(f"{cfg.get('name') or cfg['implementation']}: {e}")
+    skip = blocked()
+    results = [c for c in results if c["key"] not in skip and c["protocol"] in have and fit(c)]
+    ranked = core.rank(r["kind"], book, results)
+    ranked.sort(key=lambda c: (-c["score"], int(c.get("priority") or 25), -c.get("seeders", 0)))
+    return ranked, errors
+
+
+def choose(r, ranked):
+    """Pick a release Sonarr style: within the preferred protocol first, by score then indexer priority.
+    Returns (candidate, reason) or (None, why not)."""
+    pref = config.get("rules.protocol") or "torrent"
+    groups = [ranked] if pref == "best" else [[c for c in ranked if c["protocol"] == pref], [c for c in ranked if c["protocol"] != pref]]
+    why_not = "no copies"
+    for g in groups:
+        if not g:
+            continue
+        if g[0]["score"] >= AUTO_SCORE():
+            return g[0], f"score {g[0]['score']}"
+        if config.get("rules.clear_match"):
+            best, why = core.clear_winner(r["kind"], dict(r), g)
+            if best:
+                return best, why
+            why_not = why
+    return None, why_not
+
+
+def describe(c):
+    where = c.get("indexer_name") or c["protocol"]
+    return f"{c['release'] or c['title']} ({c.get('filetype') or '?'}, {c.get('size') or '?'}, {where})"
 
 
 def step_search(r):
-    ranked = [c for c in core.rank(r["kind"], dict(r), core.mam_search(r["kind"], dict(r))) if c["tid"] not in blocked()]
-    # VIP torrents are freeleech for VIP members (anyone can download them). If VIP has lapsed and the best
-    # copy is a VIP release, buy VIP first when allowed so it doesn't cost ratio.
-    if ranked and ranked[0]["vip"] and ranked[0]["score"] >= AUTO_SCORE() and not ranked[0]["free"]:
+    ranked, errors = find_releases(r)
+    if not indexers.configured():
+        upd(r["id"], status="wanted", next_try=time.time() + RETRY_WANTED(), detail="No indexers set up (Settings > Indexers)")
+        return
+    if not (clients.for_protocol("torrent") or clients.for_protocol("usenet")):
+        upd(r["id"], status="wanted", next_try=time.time() + RETRY_WANTED(), detail="No download client set up (Settings > Download Clients)")
+        return
+    best, why = choose(r, ranked)
+    # VIP torrents are freeleech for VIP members (anyone can download them). If VIP has lapsed and the pick is a
+    # VIP release on MAM, buy VIP first when allowed so it doesn't cost ratio.
+    if best and best.get("indexer_impl") == "myanonamouse" and best.get("vip") and not best.get("free"):
         is_vip, _ = core.vip_active(state["mam"] or core.mam_user())
         if not is_vip and vip_settings()["vip_on_demand"]:
             try_buy_vip(f"best copy of {r['title']} is a VIP release")
-    cands = [c for c in ranked if c["score"] >= REVIEW_SCORE()][:12]
-    best = ranked[0] if ranked else None
-    if best and best["score"] >= AUTO_SCORE():
-        upd(r["id"], status="ready", tid=best["tid"], torrent_title=best["title"], candidates=json.dumps(cands),
-            torrent_narrators=", ".join(best["narrators"]),
-            detail=f"Picked: {best['title']} ({best['filetype']}, {best['size']}, score {best['score']})")
-        hist(r, "found", f"{best['title']} · {best['filetype']} · {best['size']}")
-    elif cands and config.get("rules.clear_match") and core.clear_winner(r["kind"], dict(r), ranked)[0]:
-        best, why = core.clear_winner(r["kind"], dict(r), ranked)
-        upd(r["id"], status="ready", tid=best["tid"], torrent_title=best["title"], candidates=json.dumps(cands),
-            torrent_narrators=", ".join(best["narrators"]),
-            detail=f"Picked: {best['title']} ({best['filetype']}, {best['size']}) · {why}")
-        hist(r, "found", f"{best['title']} · {why}")
-        log(f"#{r['id']} {r['title']}: auto-picked by clear-match rule ({why})")
+    cands = [c for c in ranked if c["score"] >= REVIEW_SCORE()][:15]
+    if best and best not in cands:
+        cands.insert(0, best)
+    if best:
+        upd(r["id"], status="ready", release_key=best["key"], protocol=best["protocol"], indexer_id=best["indexer"],
+            tid=best.get("tid"), torrent_title=best["release"] or best["title"], candidates=json.dumps(cands),
+            torrent_narrators=", ".join(best.get("narrators") or []), detail=f"Picked: {describe(best)} · {why}")
+        hist(r, "found", f"{describe(best)} · {why}")
+        log(f"#{r['id']} {r['title']}: picked {describe(best)} ({why})")
     elif cands:
-        why_not = core.clear_winner(r["kind"], dict(r), ranked)[1]
-        upd(r["id"], status="review", candidates=json.dumps(cands), detail=f"{len(cands)} possible matches, none certain ({why_not})")
-        hist(r, "needs review", f"{len(cands)} candidates · {why_not}")
+        upd(r["id"], status="review", candidates=json.dumps(cands), detail=f"{len(cands)} possible matches, none certain ({why})")
+        hist(r, "needs review", f"{len(cands)} candidates · {why}")
     else:
+        note = ("Search problems: " + "; ".join(errors)[:300]) if errors and not ranked else "Not found yet"
         upd(r["id"], status="wanted", candidates="[]", next_try=time.time() + RETRY_WANTED(),
-            detail="Not on MyAnonamouse yet. Checking every 6 hours.")
+            detail=f"{note}. Checking every {config.get('rules.retry_hours')} hours.")
 
 
-def step_download(r, qb):
-    # Stay inside MAM's unsatisfied limit. Fail closed: no stats, no download. Grabs from the last
-    # 15 minutes are counted too, because MAM's own count can lag behind a burst of snatches.
+def mam_guard(r):
+    """Stay inside MAM's unsatisfied limit. Fail closed: no stats, no download. Grabs from the last 15 minutes
+    count too, because MAM's own count lags behind a burst of snatches. Returns a wait reason or None."""
     recent = [t for t in state.setdefault("recent_grabs", []) if time.time() - t < 900]
     state["recent_grabs"] = recent
     try:
         u = core.mam_user()
         state["mam"] = u
     except Exception as e:
-        upd(r["id"], status="waiting", next_try=time.time() + 900, detail=f"Waiting: couldn't read MAM stats ({e})")
         log(f"MAM stats unavailable, holding downloads: {e}")
-        return
+        return f"couldn't read MAM stats ({e})"
     if u.get("unsat") is None or not u.get("unsat_limit"):
-        upd(r["id"], status="waiting", next_try=time.time() + 900, detail="Waiting: MAM didn't report your unsatisfied limit")
+        return "MAM didn't report your unsatisfied limit"
+    if u["unsat"] + len(recent) >= u["unsat_limit"] - int(config.get("rules.unsat_margin")):
+        return f"at MAM's unsatisfied limit ({u['unsat']}/{u['unsat_limit']}, {len(recent)} just grabbed)"
+    return None
+
+
+def step_download(r):
+    cands = json.loads(r.get("candidates") or "[]")
+    cand = next((c for c in cands if c.get("key") == r.get("release_key")), None) or \
+        next((c for c in cands if r.get("tid") and c.get("tid") == r["tid"]), None)
+    ix_cfg = indexers.by_id(cand.get("indexer")) if cand else None
+    if not cand or not ix_cfg:
+        upd(r["id"], status="searching", detail="The picked release's indexer is gone, searching again")
         return
-    used = u["unsat"] + len(recent)
-    if used >= u["unsat_limit"] - int(config.get("rules.unsat_margin")):
-        upd(r["id"], status="waiting", next_try=time.time() + 1800,
-            detail=f"At MAM's unsatisfied limit ({u['unsat']}/{u['unsat_limit']}, {len(recent)} just grabbed)")
+    if not cand.get("indexer") and cand.get("tid"):          # picked before version 3
+        cand.update(indexer=ix_cfg["id"], protocol="torrent", _tid=cand["tid"], key=f"mam:{cand['tid']}")
+    ccfg = clients.for_protocol(cand["protocol"])
+    if not ccfg:
+        upd(r["id"], status="waiting", next_try=time.time() + 1800, detail=f"No enabled {cand['protocol']} download client")
         return
-    cand = next((c for c in json.loads(r.get("candidates") or "[]") if c["tid"] == r["tid"]), {})
     wedge = False
-    if vip_settings()["use_wedges"] and cand and not cand.get("free"):
-        is_vip, _ = core.vip_active(state["mam"] or {})
-        wedge = not (cand.get("vip") and is_vip)      # VIP torrents are already free for VIPs: don't waste a wedge
-    torrent = core.mam_torrent(r["tid"], wedge=wedge)
-    if wedge:
-        hist(r, "wedge", "Used a freeleech wedge on this download")
-        log(f"#{r['id']} {r['title']}: used a freeleech wedge")
-    h = core.infohash(torrent)
-    state.setdefault("recent_grabs", []).append(time.time())
-    if not qb.info(h):
-        cat = core.category(r["kind"])
-        qb.ensure_category(cat, core.save_path(r["kind"]))
-        qb.add(torrent, cat)
-    upd(r["id"], status="downloading", hash=h, progress=0, detail="Sent to qBittorrent")
-    hist(r, "grabbed", r.get("torrent_title") or str(r["tid"]))
+    if ix_cfg["implementation"] == "myanonamouse":
+        wait = mam_guard(r)
+        if wait:
+            upd(r["id"], status="waiting", next_try=time.time() + (900 if "couldn't" in wait else 1800), detail=f"Waiting: {wait}")
+            return
+        if vip_settings()["use_wedges"] and not cand.get("free"):
+            is_vip, _ = core.vip_active(state["mam"] or {})
+            wedge = not (cand.get("vip") and is_vip)      # VIP torrents are already free for VIPs: don't waste a wedge
+    ptype, payload = indexers.get(ix_cfg).download(cand, wedge=wedge)
+    client = clients.get(ccfg)
+    did = client.add(r["kind"], ptype, payload, cand.get("release") or r["title"])
+    if ix_cfg["implementation"] == "myanonamouse":
+        state.setdefault("recent_grabs", []).append(time.time())
+        if wedge:
+            hist(r, "wedge", "Used a freeleech wedge on this download")
+            log(f"#{r['id']} {r['title']}: used a freeleech wedge")
+    upd(r["id"], status="downloading", client_id=ccfg["id"], download_id=did, protocol=cand["protocol"],
+        hash=did if cand["protocol"] == "torrent" else None, progress=0, detail=f"Sent to {client.name}")
+    hist(r, "grabbed", f"{describe(cand)} → {client.name}")
 
 
-def step_progress(r, qb):
-    t = qb.info(r["hash"])
-    if not t:
-        upd(r["id"], status="failed", detail="Torrent disappeared from qBittorrent")
-        hist(r, "failed", "torrent removed from qBittorrent")
+def legacy_client(r):
+    """Requests sent to qBittorrent before version 3 have no client id: use the first torrent client."""
+    c = clients.for_protocol(r.get("protocol") or "torrent")
+    if c:
+        upd(r["id"], client_id=c["id"])
+    return c
+
+
+def step_progress(r):
+    ccfg = clients.by_id(r.get("client_id")) or (legacy_client(r) if not r.get("client_id") else None)
+    if not ccfg:
+        upd(r["id"], status="failed", detail="Its download client was removed from Settings")
         return
-    eta = t.get("eta") or 0
-    upd(r["id"], progress=t["progress"],
-        detail=f"{t['progress'] * 100:.0f}% · {t['state']} · {t['num_seeds']} seeds" + (f" · {eta // 60} min left" if 0 < eta < 8640000 else ""))
-    if t["progress"] >= 1 and t["state"] not in ("moving", "checkingUP", "checkingDL", "missingFiles", "error"):
-        upd(r["id"], status="importing", detail="Importing")
-        rel = core.import_files(r["kind"], r, t["content_path"])
-        upd(r["id"], rel=rel, detail="Waiting for Audiobookshelf")
-        iid = core.abs_attach(r["kind"], r, rel, narrators=r.get("torrent_narrators"))
-        upd(r["id"], status="done", abs_id=iid, progress=1, detail=f"In Audiobookshelf: {rel}")
-        hist(r, "imported", rel)
-        log(f"#{r['id']} {r['title']}: imported -> {rel}")
-        lib["refresh_due"] = True
+    client = clients.get(ccfg)
+    st = client.status(r.get("download_id") or r.get("hash"))
+    state["clients"][ccfg["id"]] = "ok"
+    if st["state"] in ("missing", "failed"):
+        why = st.get("message") or st["state"]
+        if st["state"] == "failed":
+            # Sonarr's failed download handling: blocklist the release and look for another
+            block(r, r.get("release_key"), f"download failed: {why}")
+            client.remove(r.get("download_id"), delete_files=True)
+            upd(r["id"], status="searching", release_key=None, download_id=None, hash=None, progress=0,
+                detail=f"Download failed ({why}), blocklisted it and searching again")
+            hist(r, "failed", f"{why} · blocklisted, searching again")
+        else:
+            upd(r["id"], status="failed", detail=f"Download disappeared from {client.name}")
+            hist(r, "failed", f"removed from {client.name}")
+        return
+    if st["state"] != "completed":
+        eta = st.get("eta")
+        extra = f" · {st['seeds']} seeds" if st.get("seeds") is not None and r.get("protocol") != "usenet" else ""
+        upd(r["id"], progress=st.get("progress") or 0,
+            detail=f"{(st.get('progress') or 0) * 100:.0f}% · {st.get('message') or st['state']}{extra}" +
+                   (f" · {int(eta) // 60} min left" if isinstance(eta, (int, float)) and eta > 0 else ""))
+        return
+    upd(r["id"], status="importing", progress=1, detail="Importing")
+    rel = core.import_files(r["kind"], r, st["path"], host=clients.host_of(ccfg))
+    upd(r["id"], rel=rel, detail="Waiting for Audiobookshelf")
+    iid = core.abs_attach(r["kind"], r, rel, narrators=r.get("torrent_narrators"))
+    try:
+        client.finished(r.get("download_id"))           # usenet: remove the job; torrents keep seeding
+    except Exception as e:
+        log(f"#{r['id']} {r['title']}: imported, but couldn't clean up in {client.name}: {e}")
+    upd(r["id"], status="done", abs_id=iid, progress=1, detail=f"In Audiobookshelf: {rel}")
+    hist(r, "imported", rel)
+    log(f"#{r['id']} {r['title']}: imported -> {rel}")
+    lib["refresh_due"] = True
 
 
 def run_monitors(force_id=None):
@@ -592,9 +717,10 @@ def housekeeping():
     q("DELETE FROM sessions WHERE created<?", now - SESSION_DAYS * 86400)
     if (now - lib["built"] > DISCOVER_EVERY or lib.get("refresh_due")) and not lib["building"] and config.ready()["audiobookshelf"]:
         threading.Thread(target=build_library, daemon=True).start()
-    if not config.get("mam.session"):
+    mam = indexers.mam()
+    if not mam:
         return
-    if config.get("mam.keepalive") and now - state["last_keepalive"] > KEEPALIVE:
+    if mam.get("keepalive", True) and now - state["last_keepalive"] > KEEPALIVE:
         state["last_keepalive"] = now
         try:
             state["keepalive"] = core.mam_keepalive()
@@ -628,18 +754,12 @@ def worker():
                 run_monitors()
             now = time.time()
             today = datetime.date.today().isoformat()
-            q("UPDATE requests SET status='searching', detail='Looking on MyAnonamouse' WHERE status='wanted' AND next_try<?", now)
+            q("UPDATE requests SET status='searching', detail='Searching' WHERE status='wanted' AND next_try<?", now)
             q("UPDATE requests SET status='ready' WHERE status='waiting' AND next_try<?", now)
-            q("UPDATE requests SET status='searching', detail='Released, looking on MyAnonamouse' WHERE status='upcoming' AND (release IS NULL OR release<=?)", today)
-            qb = None
+            q("UPDATE requests SET status='searching', detail='Released, searching' WHERE status='upcoming' AND (release IS NULL OR release<=?)", today)
             for r in q(f"SELECT * FROM requests WHERE status IN {ACTIVE} ORDER BY id"):
                 try:
-                    if r["status"] == "searching":
-                        step_search(r)
-                        continue
-                    qb = qb or core.Qbit()
-                    state["qbit"] = "ok"
-                    (step_download if r["status"] == "ready" else step_progress)(r, qb)
+                    {"searching": step_search, "ready": step_download}.get(r["status"], step_progress)(r)
                 except Exception as e:
                     traceback.print_exc()
                     if r["status"] == "importing":
@@ -702,27 +822,60 @@ def _url(v): return _str(v).rstrip("/")
 def _float(v): return float(v)
 def _int(v): return int(float(v))
 def _list(v): return [str(x).strip() for x in (v if isinstance(v, list) else str(v).split(",")) if str(x).strip()]
-def _maps(v): return [{"remote": _str(m.get("remote")).rstrip("/"), "local": _str(m.get("local")).rstrip("/")}
+def _maps(v): return [{"host": _str(m.get("host")).lower(), "remote": _str(m.get("remote")).rstrip("/"), "local": _str(m.get("local")).rstrip("/")}
                       for m in (v or []) if isinstance(m, dict) and m.get("remote") and m.get("local")]
 EDITABLE = {
     "general": {"app_url": _url, "audible_region": _str, "fallback_regions": _list},
     "audiobookshelf": {"url": _url, "token": _str, "public_url": _url, "library_audiobook": _str, "library_ebook": _str},
-    "qbittorrent": {"url": _url, "username": _str, "password": str, "category_audiobook": _str, "category_ebook": _str,
-                    "save_path_audiobook": _str, "save_path_ebook": _str},
-    "mam": {"session": _str, "keepalive": _bool},
+    "indexer_options": {"minimum_age": _int, "retention": _int, "maximum_size": _int},
     "plex": {"enabled": _bool, "url": _url},
     "media": {"library_audiobook": _str, "library_ebook": _str, "link_mode": _str, "path_mappings": _maps,
               "folder_series": _str, "folder_standalone": _str, "file_multi": _str, "file_single": _str},
     "rules": {"auto_score": _float, "review_score": _float, "clear_match": _bool, "retry_hours": _float,
-              "audio_formats": _list, "ebook_formats": _list, "language": _str, "unsat_margin": _int, "chapter_lookup": _bool},
+              "audio_formats": _list, "ebook_formats": _list, "language": _str, "unsat_margin": _int, "chapter_lookup": _bool,
+              "protocol": lambda v: v if v in ("torrent", "usenet", "best") else "torrent"},
     "vip": {"vip_on_demand": _bool, "vip_keep_topped": _bool, "use_wedges": _bool, "ratio_guard": _bool,
             "ratio_min": _float, "points_floor": _int},
     "users": {"default_perms": lambda v: [x for x in _list(v) if x in PERMS], "default_quota_limit": _int, "default_quota_days": _int},
 }
 
 
+LISTS = {"indexers": indexers, "download_clients": clients}
+
+
+def clean_item(listname, item, saved=None):
+    """One indexer or download client from the UI, checked against its implementation's fields.
+    Secret fields left as the mask keep their saved value."""
+    mod = LISTS[listname]
+    impl = item.get("implementation")
+    if impl not in mod.IMPLEMENTATIONS:
+        raise ValueError(f"unknown {listname[:-1].replace('_', ' ')} type {impl!r}")
+    saved = saved if saved is not None else next((x for x in config.get(listname) or [] if x.get("id") == item.get("id")), {})
+    out = {"id": item.get("id") if saved else mod.new_id(), "implementation": impl}
+    for f in mod.schema()[impl]["fields"]:
+        k, typ, v = f["key"], f["type"], item.get(f["key"], f["default"])
+        if typ == "password" and v == config.MASK:
+            v = saved.get(k, "")
+        elif typ == "bool":
+            v = _bool(v)
+        elif typ == "number":
+            v = _int(v or 0)
+        else:
+            v = _url(v) if k == "url" else _str(v)
+        out[k] = v
+    out["name"] = out.get("name") or mod.IMPLEMENTATIONS[impl]["label"]
+    if out.get("url") and not re.match(r"https?://", out["url"]):
+        raise ValueError(f"{out['name']}: URL must start with http:// or https://")
+    if impl == "myanonamouse" and not out.get("session"):
+        raise ValueError("MyAnonamouse needs a session (mam_id)")
+    return out
+
+
 def clean_settings(body):
     out = {}
+    for listname in LISTS:
+        if isinstance(body.get(listname), list):
+            out[listname] = [clean_item(listname, x) for x in body[listname] if isinstance(x, dict)]
     for section, fields in EDITABLE.items():
         for key, conv in fields.items():
             if isinstance(body.get(section), dict) and key in body[section]:
@@ -751,13 +904,10 @@ def test_service(name, body):
             return {"ok": True, "message": f"Connected. {len(libs['libraries'])} libraries found.",
                     "libraries": [{"id": l["id"], "name": l["name"], "mediaType": l["mediaType"],
                                    "folders": [f["fullPath"] for f in l["folders"]]} for l in libs["libraries"]]}
-        if name == "qbittorrent":
-            qb = core.Qbit(pick(body, "qbittorrent.url"), pick(body, "qbittorrent.username"), pick(body, "qbittorrent.password"))
-            return {"ok": True, "message": f"Connected to qBittorrent {qb.version()}."}
-        if name == "mam":
-            sess = pick(body, "mam.session")
-            d = core.mam_call("/jsonLoad.php", session=sess)
-            return {"ok": True, "message": f"Signed in as {d.get('username')} ({d.get('classname')}), ratio {d.get('ratio')}."}
+        if name in ("indexer", "download_client"):
+            listname = name + "s"
+            cfg = clean_item(listname, body.get("item") or {})
+            return {"ok": True, "message": LISTS[listname].get(cfg).test()}
         if name == "plex":
             mid = plexauth.identity(pick(body, "plex.url"))
             return {"ok": True, "message": f"Found Plex server {mid[:8]}…"}
@@ -876,6 +1026,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({"setup": True, "version": VERSION, "has_admin": False, "signed_in": False})
             return self.send({"setup": True, "version": VERSION, "settings": config.public(), "ready": config.ready(),
                               "has_admin": True, "signed_in": True})
+        if p == "/api/setup/schema":
+            return self.send({"indexers": indexers.schema(), "download_clients": clients.schema()})
         if p.startswith("/api/setup/test/") and method == "POST":
             return self.send(test_service(p.rsplit("/", 1)[1], body))
         if p == "/api/setup/admin" and method == "POST":
@@ -897,7 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
             u = self.user()
             if not u or not u["admin"]:
                 return self.send({"error": "sign in as the admin first"}, 401)
-            missing = [k for k, v in config.ready().items() if not v and k in ("audiobookshelf", "qbittorrent")]
+            missing = [k.replace("_", " ") for k, v in config.ready().items() if not v and k in ("audiobookshelf", "download_clients")]
             if missing:
                 return self.send({"error": "still to set up: " + ", ".join(missing)}, 400)
             config.update({"setup_complete": True})
@@ -1001,22 +1153,24 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/requests":
                 where = "" if manage else f"WHERE r.user_id={int(user['id'])}"
                 rows = q(f"SELECT r.*, u.thumb AS user_thumb FROM requests r LEFT JOIN users u ON u.id=r.user_id {where} ORDER BY r.id DESC LIMIT 300")
-                for r in rows:
-                    r["candidates"] = json.loads(r["candidates"] or "[]")
-                return self.send(rows)
+                return self.send([public_row(r, manage) for r in rows])
             if p == "/api/activity" and manage:
                 queue = q("SELECT * FROM requests WHERE status IN ('searching','ready','downloading','importing','waiting') ORDER BY id")
-                return self.send({"queue": queue, "history": q("SELECT * FROM history ORDER BY id DESC LIMIT 200"),
-                                  "blocklist": q("SELECT * FROM blocklist ORDER BY at DESC")})
+                names = {c["id"]: c.get("name") for c in config.get("download_clients") or []}
+                return self.send({"queue": [public_row(r) | {"client_name": names.get(r.get("client_id"), "")} for r in queue],
+                                  "history": q("SELECT * FROM history ORDER BY id DESC LIMIT 200"),
+                                  "blocklist": q("SELECT key, title, indexer, reason, at FROM release_blocklist ORDER BY at DESC")})
             if p == "/api/wanted" and manage:
                 rows = q("SELECT * FROM requests WHERE status IN ('wanted','review','upcoming','failed','pending') ORDER BY status, id DESC")
-                for r in rows:
-                    r["candidates"] = json.loads(r["candidates"] or "[]")
-                return self.send({"requests": rows, "monitors": q("SELECT * FROM monitors ORDER BY name")})
+                return self.send({"requests": [public_row(r) for r in rows], "monitors": q("SELECT * FROM monitors ORDER BY name")})
             if p == "/api/status" and admin:
-                return self.send({"mam": state["mam"], "keepalive": state["keepalive"], "qbit": state["qbit"],
+                return self.send({"mam": state["mam"], "keepalive": state["keepalive"], "clients": state["clients"],
                                   "ready": config.ready(), "log": list(log_lines)[-120:], "library_built": lib["built"],
                                   "version": VERSION})
+            if p == "/api/schema" and admin:
+                return self.send({"indexers": indexers.schema(), "download_clients": clients.schema()})
+            if p == "/api/blocklist" and manage:
+                return self.send(q("SELECT key, title, indexer, reason, at FROM release_blocklist ORDER BY at DESC"))
             if p == "/api/settings" and admin:
                 return self.send({"settings": config.public(), "perm_names": PERMS, "ready": config.ready(),
                                   "api_key_hint": (config.get("api_key") or "")[:4] + "…"})
@@ -1064,21 +1218,31 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "decline":
                     upd(rid, status="declined", detail=f"Declined by {user['username']}"); hist(r, "declined", "")
                 elif action == "retry":
-                    upd(rid, status="searching", detail="Looking on MyAnonamouse", next_try=0)
+                    upd(rid, status="searching", detail="Searching", next_try=0)
                 elif action == "pick":
-                    c = next((c for c in json.loads(r["candidates"] or "[]") if c["tid"] == int(body["tid"])), {})
-                    upd(rid, status="ready", tid=int(body["tid"]), torrent_title=c.get("title"),
-                        torrent_narrators=", ".join(c.get("narrators") or []), detail=f"Picked by hand: {c.get('title', body['tid'])}")
+                    key = str(body.get("key") or (f"mam:{int(body['tid'])}" if body.get("tid") else ""))
+                    c = next((c for c in json.loads(r["candidates"] or "[]")
+                              if (c.get("key") or (f"mam:{c['tid']}" if c.get("tid") else "")) == key), None)   # pre-1.1 rows have no key
+                    if c and not c.get("key"):
+                        mam = indexers.mam()
+                        c.update(key=key, protocol="torrent", indexer=mam["id"] if mam else "", release=c.get("title"))
+                    if not c:
+                        return self.send({"error": "that release isn't in the list any more"}, 400)
+                    upd(rid, status="ready", release_key=key, protocol=c["protocol"], indexer_id=c.get("indexer"), tid=c.get("tid"),
+                        torrent_title=c.get("release") or c.get("title"), torrent_narrators=", ".join(c.get("narrators") or []),
+                        detail=f"Picked by hand: {describe(c)}")
                 elif action == "block":
-                    if r.get("tid"):
-                        q("INSERT OR REPLACE INTO blocklist VALUES (?,?,?,?)", r["tid"], r.get("torrent_title"),
-                          body.get("reason", "blocked by hand"), time.time())
-                    if r.get("hash") and r["status"] in ("downloading", "ready"):
+                    cands = json.loads(r["candidates"] or "[]")
+                    c = next((c for c in cands if c.get("key") == r.get("release_key")), None) or r.get("release_key")
+                    block(r, c, str(body.get("reason") or "blocked by hand")[:200])
+                    ccfg = clients.by_id(r.get("client_id"))
+                    if ccfg and r.get("download_id") and r["status"] in ("downloading", "ready", "importing"):
                         try:
-                            core.Qbit().post("/api/v2/torrents/delete", {"hashes": r["hash"], "deleteFiles": "true"})
+                            clients.get(ccfg).remove(r["download_id"], delete_files=True)
                         except Exception as e:
-                            log(f"block: could not remove torrent: {e}")
-                    upd(rid, status="searching", tid=None, hash=None, progress=0, detail="Blocked that release, searching again")
+                            log(f"block: could not remove the download: {e}")
+                    upd(rid, status="searching", tid=None, hash=None, release_key=None, download_id=None, progress=0,
+                        detail="Blocked that release, searching again")
                     hist(r, "blocked", r.get("torrent_title") or "")
                 return self.send({"ok": True})
             if p == "/api/users" and admin:
@@ -1121,11 +1285,15 @@ class Handler(BaseHTTPRequestHandler):
                     changes = clean_settings(body)
                 except (ValueError, TypeError) as e:
                     return self.send({"error": f"invalid setting: {e}"}, 400)
-                old_session = config.get("mam.session")
+                old_session = core.mam_session()
                 config.update(changes)
-                if config.get("mam.session") != old_session:
+                if core.mam_session() != old_session:
                     state["last_keepalive"] = state["last_user"] = 0
+                    state["mam"] = {}
                     log("MAM session updated")
+                for listname in LISTS:
+                    if listname in changes:
+                        log(f"{listname.replace('_', ' ')} saved: " + ", ".join(f"{x['name']} ({x['implementation']})" for x in changes[listname]))
                 if "audiobookshelf" in changes or "general" in changes:
                     lib["refresh_due"] = True
                 return self.send({"ok": True, "ready": config.ready()})

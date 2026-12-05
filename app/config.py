@@ -11,7 +11,7 @@ from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("CONFIG_DIR", "/config"))
 CONFIG_FILE = CONFIG_DIR / "config.json"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 DEFAULTS = {
     "version": SCHEMA_VERSION,
@@ -29,18 +29,14 @@ DEFAULTS = {
         "library_audiobook": "",          # library id
         "library_ebook": "",              # library id (optional)
     },
-    "qbittorrent": {
-        "url": "",                        # e.g. http://qbittorrent:8080
-        "username": "",
-        "password": "",
-        "category_audiobook": "audiobooks",
-        "category_ebook": "ebooks",
-        "save_path_audiobook": "",        # optional; empty = qBittorrent's default for the category
-        "save_path_ebook": "",
-    },
-    "mam": {
-        "session": "",                    # mam_id session cookie (Preferences > Security on MyAnonamouse)
-        "keepalive": True,                # register the current IP hourly (dynamic seedbox)
+    # Sonarr style lists. Each entry: {"id", "implementation", "name", "enabled", "priority", ...fields}
+    # (see indexers.IMPLEMENTATIONS and clients.IMPLEMENTATIONS for the fields of each kind).
+    "indexers": [],
+    "download_clients": [],
+    "indexer_options": {
+        "minimum_age": 0,                 # minutes; Usenet only, gives new posts time to propagate
+        "retention": 0,                   # days; Usenet only, 0 = unlimited
+        "maximum_size": 0,                # MB; 0 = unlimited
     },
     "plex": {
         "enabled": False,                 # allow "Sign in with Plex" for people with access to this server
@@ -68,6 +64,7 @@ DEFAULTS = {
         "language": "ENG",
         "unsat_margin": 5,
         "chapter_lookup": True,
+        "protocol": "torrent",            # preferred protocol: torrent, usenet, or best (highest score wins)
     },
     "vip": {
         "vip_on_demand": True,
@@ -88,7 +85,8 @@ DEFAULTS = {
     },
 }
 
-SECRETS = {"audiobookshelf.token", "qbittorrent.password", "mam.session", "api_key"}
+SECRETS = {"audiobookshelf.token", "api_key"}
+LIST_SECRETS = {"session", "api_key", "password"}     # secret fields inside indexers and download clients
 MASK = "••••••••"
 _lock = threading.Lock()
 _cache = {"mtime": None, "data": None}
@@ -105,12 +103,42 @@ def _merge(base, extra):
 
 
 def _migrate(raw):
-    """Version 1 was a flat file (abs_url, qbit_url, mam_id, ...) from before settings existed."""
     if not raw or raw.get("version", 1) >= SCHEMA_VERSION:
         return raw
+    if raw.get("version", 1) < 2:
+        raw = _migrate_v1(raw)
+    if raw.get("version") == 2:
+        raw = _migrate_v2(raw)
+    return raw
+
+
+def _migrate_v2(raw):
+    """Version 2 had one fixed qBittorrent and one MAM session. Version 3 has Sonarr style lists."""
+    new = copy.deepcopy(raw)
+    qb, mam = new.pop("qbittorrent", {}) or {}, new.pop("mam", {}) or {}
+    new.pop("sabnzbd", None)
+    new["indexers"] = [i for i in new.get("indexers") or [] if isinstance(i, dict) and i.get("implementation")]
+    new["download_clients"] = []
+    if mam.get("session"):
+        new["indexers"].insert(0, {"id": secrets.token_hex(4), "implementation": "myanonamouse", "name": "MyAnonamouse",
+                                   "enabled": True, "priority": 25, "session": mam["session"], "keepalive": mam.get("keepalive", True)})
+    if qb.get("url"):
+        new["download_clients"].append({"id": secrets.token_hex(4), "implementation": "qbittorrent", "name": "qBittorrent",
+                                        "enabled": True, "priority": 1, "url": qb["url"], "username": qb.get("username", ""),
+                                        "password": qb.get("password", ""),
+                                        "category_audiobook": qb.get("category_audiobook") or "audiobooks",
+                                        "category_ebook": qb.get("category_ebook") or "ebooks",
+                                        "save_path_audiobook": qb.get("save_path_audiobook", ""),
+                                        "save_path_ebook": qb.get("save_path_ebook", "")})
+    new["version"] = 3
+    return new
+
+
+def _migrate_v1(raw):
+    """Version 1 was a flat file (abs_url, qbit_url, mam_id, ...) from before settings existed."""
     libs = raw.get("abs_libraries") or {}
     new = {
-        "version": SCHEMA_VERSION,
+        "version": 2,
         "setup_complete": bool(raw.get("abs_url")),
         "api_key": raw.get("api_key", ""),
         "general": {"audible_region": "uk", "fallback_regions": ["uk", "us"]},
@@ -130,6 +158,7 @@ def _migrate(raw):
                   "default_quota_days": raw.get("default_quota_days", 7)},
         "state": {"vip_last_attempt": raw.get("vip_last_attempt", 0), "upload_last_attempt": raw.get("upload_last_attempt", 0)},
     }
+    new["version"] = 2
     return new
 
 
@@ -204,6 +233,10 @@ def public():
             node = node.get(p, {})
         if node.get(parts[-1]):
             node[parts[-1]] = MASK
+    for item in (data.get("indexers") or []) + (data.get("download_clients") or []):
+        for k in LIST_SECRETS:
+            if item.get(k):
+                item[k] = MASK
     data.pop("state", None)
     return data
 
@@ -212,7 +245,8 @@ def ready():
     """Which services are configured (for the setup wizard and status page)."""
     return {
         "audiobookshelf": bool(get("audiobookshelf.url") and get("audiobookshelf.token") and get("audiobookshelf.library_audiobook")),
-        "qbittorrent": bool(get("qbittorrent.url")),
-        "mam": bool(get("mam.session")),
+        "indexers": any(i.get("enabled") for i in get("indexers") or []),
+        "download_clients": any(c.get("enabled") for c in get("download_clients") or []),
+        "mam": any(i.get("enabled") and i.get("implementation") == "myanonamouse" and i.get("session") for i in get("indexers") or []),
         "plex": bool(get("plex.enabled") and get("plex.url")),
     }

@@ -136,6 +136,14 @@ pre{white-space:pre-wrap;font-size:12px;color:#d1d5db;max-height:420px;overflow:
 .login .box{background:#1f2937cc;border:1px solid #374151;border-radius:14px;padding:30px;width:min(380px,90vw);text-align:center}
 .plex{background:#e5a00d;color:#111;font-weight:600;width:100%;justify-content:center;height:42px}
 .tabbar{display:none}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.pcard{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:14px 16px;cursor:pointer;min-height:96px;transition:border-color .15s}
+.pcard:hover{border-color:#6366f1}.pcard .pt{font-size:18px;font-weight:600}.pcard .tag{font-size:11px;padding:1px 8px}
+.padd{display:flex;align-items:center;justify-content:center;font-size:44px;color:#9ca3af}
+.modal{position:fixed;inset:0;background:#000a;z-index:60;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:5vh 12px}
+.mbox{background:#111827;border:1px solid #374151;border-radius:12px;width:min(760px,100%);padding:18px 20px}
+.mh{display:flex;justify-content:space-between;align-items:center;font-size:19px;font-weight:600;margin-bottom:8px}
+.mf{display:flex;justify-content:space-between;gap:8px;margin-top:16px;flex-wrap:wrap}
 .fld{margin:12px 0}.fld>b{display:block;font-weight:600;margin-bottom:5px;font-size:14px}.hint{color:var(--muted);font-size:13px;margin-top:4px}
 .fld select{width:100%}.maprow{display:flex;gap:6px;margin-bottom:6px}
 .toast{position:fixed;right:20px;bottom:20px;background:#1f2937;border:1px solid #374151;border-left:4px solid var(--green);padding:12px 16px;border-radius:8px;box-shadow:0 10px 30px #000a;z-index:50}
@@ -227,15 +235,6 @@ const SEC={
   ['library_audiobook','Audiobook library','lib','Press Test to load your libraries.'],
   ['library_ebook','Ebook library','lib','Optional. Leave on None to turn ebooks off.'],
   ['public_url','Public URL','text','Optional. The address users open for “Play” links, if different from the URL above.']]},
- qbittorrent:{t:'qBittorrent',d:'Downloads from MyAnonamouse are sent here.',test:'qbittorrent',f:[
-  ['url','URL','text','Web UI address, e.g. http://qbittorrent:8080'],
-  ['username','Username','text',''],['password','Password','password',''],
-  ['category_audiobook','Audiobook category','text',''],['category_ebook','Ebook category','text',''],
-  ['save_path_audiobook','Audiobook save path','text','Optional. As qBittorrent sees it. Empty uses the category default.'],
-  ['save_path_ebook','Ebook save path','text','Optional.']]},
- mam:{t:'MyAnonamouse',d:'Your tracker account. Follow MAM’s rules: Bookarr never gifts or sends wedges, and buys from the bonus store only if you turn it on under VIP.',test:'mam',f:[
-  ['session','Session (mam_id)','password','MAM: Preferences, Security. Create a session locked to your ASN and tick “Allow session to set dynamic seedbox”.'],
-  ['keepalive','Keep my IP registered','bool','Tells MAM your current IP once an hour (dynamic seedbox), so downloads keep working when your IP changes.']]},
  plex:{t:'Plex',d:'Optional. Lets people sign in with Plex, like Seerr.',test:'plex',f:[
   ['enabled','Allow “Sign in with Plex”','bool','Anyone with access to this Plex server can sign in. The server owner becomes an admin.'],
   ['url','Plex server URL','text','e.g. http://plex:32400']]},
@@ -243,7 +242,7 @@ const SEC={
   ['library_audiobook','Audiobook folder','text','The folder your Audiobookshelf audiobook library watches.'],
   ['library_ebook','Ebook folder','text',''],
   ['link_mode','Import using','select:hardlink,copy','Hard links use no extra space and keep seeding; they need downloads and library on the same filesystem. Falls back to copy.'],
-  ['path_mappings','Remote path mappings','maps','Only needed when qBittorrent sees download folders under a different path than Bookarr does.'],
+  ['path_mappings','Remote path mappings','maps','Rarely needed: only when a download client sees its folders under a different path than Bookarr does. Leave Host empty to apply to every client.'],
   ['folder_series','Series folder','text','Tokens: {author} {series} {seq} {title} {year} {narrator}'],
   ['folder_standalone','Standalone folder','text',''],
   ['file_multi','Multi-file name','text','Adds {part} for each file.'],
@@ -256,7 +255,12 @@ const SEC={
   ['audio_formats','Audio formats','list','Most preferred first.'],['ebook_formats','Ebook formats','list','Most preferred first.'],
   ['language','Language','text','MAM language code, e.g. ENG'],
   ['unsat_margin','Unsatisfied headroom','number','Stop grabbing when this close to your MAM unsatisfied limit.'],
-  ['chapter_lookup','Borrow chapters','bool','Add Audible chapter markers when a file has none and the running time matches.']]},
+  ['chapter_lookup','Borrow chapters','bool','Add Audible chapter markers when a file has none and the running time matches.'],
+  ['protocol','Preferred protocol','select:torrent,usenet,best','torrent: use a torrent when there is a good match, Usenet otherwise. usenet: the reverse. best: whichever release scores highest. (MyAnonamouse grabs earn bonus points.)']]},
+ indexer_options:{t:'Options',d:'Apply to every indexer, like Sonarr.',f:[
+  ['minimum_age','Minimum age (minutes)','number','Usenet only. Gives new posts time to reach your Usenet provider before Bookarr grabs them.'],
+  ['retention','Retention (days)','number','Usenet only. Your provider’s retention; older posts are skipped. 0 for unlimited.'],
+  ['maximum_size','Maximum size (MB)','number','Skip releases bigger than this. 0 for unlimited.']]},
 };
 let LIBS=null;
 function field(sec,[k,label,type,help],v){
@@ -270,13 +274,13 @@ function field(sec,[k,label,type,help],v){
   else inp=`<input class="f" id="${id}" type="${type==='password'?'password':type==='number'?'number':'text'}" ${type==='number'?'step="any"':''} value="${esc(type==='list'?(v||[]).join(', '):v??'')}" autocomplete="off">`;
   return `<div class="fld"><b>${label}</b>${inp}${help?`<div class="hint">${help}</div>`:''}</div>`;
 }
-function mapRow(m){ return `<div class="maprow"><input class="f" placeholder="qBittorrent path, e.g. /downloads" value="${esc(m.remote||'')}"><input class="f" placeholder="Bookarr path, e.g. /data/downloads" value="${esc(m.local||'')}"><button class="btn g sm" type="button" onclick="this.parentNode.remove()">${I('x','s')}</button></div>`; }
+function mapRow(m){ return `<div class="maprow"><input class="f" placeholder="Host (optional)" style="max-width:150px" value="${esc(m.host||'')}"><input class="f" placeholder="Remote path, as the client sees it" value="${esc(m.remote||'')}"><input class="f" placeholder="Bookarr path, e.g. /data/downloads" value="${esc(m.local||'')}"><button class="btn g sm" type="button" onclick="this.parentNode.remove()">${I('x','s')}</button></div>`; }
 function form(sec,vals){ return SEC[sec].f.map(f=>field(sec,f,(vals||{})[f[0]])).join(''); }
 function readForm(sec){
   const out={};
   for (const [k,,type] of SEC[sec].f){ const el=$(`#f-${sec}-${k}`); if(!el) continue;
     if (type==='bool') out[k]=el.checked;
-    else if (type==='maps') out[k]=[...el.querySelectorAll('.maprow')].map(r=>{const i=r.querySelectorAll('input'); return {remote:i[0].value.trim(),local:i[1].value.trim()};}).filter(m=>m.remote&&m.local);
+    else if (type==='maps') out[k]=[...el.querySelectorAll('.maprow')].map(r=>{const i=r.querySelectorAll('input'); return {host:i[0].value.trim(),remote:i[1].value.trim(),local:i[2].value.trim()};}).filter(m=>m.remote&&m.local);
     else if (type==='number') out[k]=+el.value;
     else out[k]=el.value; }
   return {[sec]:out};
@@ -299,9 +303,89 @@ async function testSec(sec, base){
   return d.ok;
 }
 
+/* ---------- indexers and download clients (Sonarr style cards) ---------- */
+let SCHEMA=null, LISTS={};
+const LIST_META={indexers:{one:'Indexer',test:'indexer',groups:[['usenet','Usenet'],['torrent','Torrents'],['both','Usenet and torrents']]},
+  download_clients:{one:'Download Client',test:'download_client',groups:[['usenet','Usenet'],['torrent','Torrents']]}};
+async function loadSchema(){ if(!SCHEMA) SCHEMA=await api(SETUP?'/api/setup/schema':'/api/schema'); return SCHEMA; }
+function protoTag(p){ return p==='usenet'?'<span class="tag" style="background:#1e3a8a;border-color:#1d4ed8">Usenet</span>':p==='both'?'<span class="tag" style="background:#3b0764;border-color:#7e22ce">Usenet + Torrent</span>':'<span class="tag" style="background:#14532d;border-color:#15803d">Torrent</span>'; }
+function providerCards(listname, items){
+  const sc=SCHEMA[listname];
+  return `<div class="pgrid">${items.map((x,i)=>{ const impl=sc[x.implementation]||{label:x.implementation,protocol:''};
+    return `<div class="pcard" onclick="editItem('${listname}',${i})"><div class="pt">${esc(x.name)}</div>
+      <div class="hint">${esc(impl.label)}</div><div class="tags" style="margin-top:8px">${protoTag(impl.protocol)}
+      <span class="tag" style="${x.enabled?'background:#166534;border-color:#16a34a':''}">${x.enabled?'Enabled':'Disabled'}</span>
+      <span class="tag">Priority: ${esc(x.priority??'')}</span></div></div>`;}).join('')}
+    <div class="pcard padd" onclick="pickImpl('${listname}')">+</div></div>`;
+}
+function modal(html){ closeModal(); const d=document.createElement('div'); d.className='modal'; d.id='modal';
+  d.innerHTML=`<div class="mbox">${html}</div>`; d.addEventListener('click',e=>{ if(e.target===d) closeModal(); }); document.body.append(d); }
+function closeModal(){ $('#modal')?.remove(); }
+function pickImpl(listname){
+  const sc=SCHEMA[listname], meta=LIST_META[listname];
+  modal(`<div class="mh">Add ${meta.one}<button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div>
+   <div class="hint" style="margin-bottom:10px">${listname==='indexers'?'Bookarr works with any Newznab (Usenet) or Torznab (torrent) indexer, with Prowlarr, and with MyAnonamouse.':'Pick the app that does your downloading. Add one for torrents, one for Usenet, or both.'}</div>
+   ${meta.groups.map(([p,label])=>{ const impls=Object.entries(sc).filter(([,v])=>v.protocol===p); return impls.length?`<div class="sh" style="margin:14px 0 8px">${label}</div>
+     <div class="pgrid">${impls.map(([k,v])=>`<div class="pcard" onclick="editItem('${listname}',-1,${jsq(k)})"><div class="pt" style="text-align:center">${esc(v.label)}</div>${v.info?`<div class="hint">${esc(v.info)}</div>`:''}</div>`).join('')}</div>`:''; }).join('')}`);
+}
+function itemFields(listname, impl, item){
+  return SCHEMA[listname][impl].fields.map(f=>{
+    const v=item[f.key]??f.default, id='it-'+f.key;
+    if (f.type==='bool') return `<label class="fld" style="display:flex;gap:10px;align-items:flex-start"><input type="checkbox" id="${id}" ${v?'checked':''} style="margin-top:4px"><span><b>${esc(f.label)}</b>${f.help?`<br><span class="hint">${esc(f.help)}</span>`:''}</span></label>`;
+    return `<div class="fld"><b>${esc(f.label)}</b><input class="f" id="${id}" type="${f.type==='password'?'password':f.type==='number'?'number':'text'}" value="${esc(v)}" autocomplete="off">${f.help?`<div class="hint">${esc(f.help)}</div>`:''}</div>`;
+  }).join('');
+}
+function readItem(listname, impl, base){
+  const out={...(base||{}), implementation:impl};
+  for (const f of SCHEMA[listname][impl].fields){ const el=$('#it-'+f.key); if(!el) continue;
+    out[f.key]= f.type==='bool'?el.checked : f.type==='number'?+el.value : el.value.trim(); }
+  return out;
+}
+function editItem(listname, idx, impl){
+  const items=LISTS[listname]||[], item=idx>=0?items[idx]:{}, kind=impl||item.implementation, meta=LIST_META[listname], sc=SCHEMA[listname][kind];
+  if (idx<0) item.name=sc.label;
+  const presets = kind==='newznab' && idx<0 ? `<div class="fld"><b>Preset</b><select onchange="applyPreset(this.value)"><option value="">Custom</option>${Object.keys(NZB_PRESETS).map(n=>`<option>${n}</option>`).join('')}</select><div class="hint">Fills in the address for well known indexers. You still need your API key from the indexer's website.</div></div>` : '';
+  modal(`<div class="mh">${idx>=0?'Edit':'Add'} ${meta.one}: ${esc(sc.label)}<button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div>
+   ${sc.info?`<div class="hint">${esc(sc.info)}</div>`:''}${presets}${itemFields(listname, kind, item)}
+   <div id="it-msg" class="hint" style="margin-top:8px"></div>
+   <div class="mf">${idx>=0?`<button class="btn red" onclick="deleteItem('${listname}',${idx})">Delete</button>`:'<span></span>'}
+     <div style="display:flex;gap:8px"><button class="btn g" onclick="testItem('${listname}',${idx},${jsq(kind)})">Test</button>
+     <button class="btn g" onclick="closeModal()">Cancel</button><button class="btn" onclick="saveItem('${listname}',${idx},${jsq(kind)})">Save</button></div></div>`);
+}
+const NZB_PRESETS={'NZBgeek':'https://api.nzbgeek.info','DrunkenSlug':'https://drunkenslug.com','NZBFinder':'https://nzbfinder.ws',
+  'nzb.su':'https://api.nzb.su','NZBPlanet':'https://api.nzbplanet.net','DOGnzb':'https://api.dognzb.cr','altHUB':'https://api.althub.co.za'};
+function applyPreset(n){ if(!n) return; $('#it-name').value=n; $('#it-url').value=NZB_PRESETS[n]; $('#it-api_path').value='/api'; $('#it-api_key').focus(); }
+async function testItem(listname, idx, impl){
+  const item=readItem(listname, impl, idx>=0?LISTS[listname][idx]:{}); const m=$('#it-msg'); m.textContent='Testing…'; m.style.color='';
+  const d=await api((SETUP?'/api/setup/test/':'/api/settings/test/')+LIST_META[listname].test,{item});
+  m.textContent=(d.ok?'✓ ':'✗ ')+d.message; m.style.color=d.ok?'#86efac':'#fca5a5'; return d.ok;
+}
+async function saveList(listname, list){
+  const d=await api(SETUP?'/api/setup/save':'/api/settings',{[listname]:list});
+  if (d.error){ const m=$('#it-msg'); if(m){ m.textContent='✗ '+d.error; m.style.color='#fca5a5'; } else toast(d.error); return false; }
+  return true;
+}
+async function saveItem(listname, idx, impl){
+  const list=[...(LISTS[listname]||[])], item=readItem(listname, impl, idx>=0?list[idx]:{});
+  if (idx>=0) list[idx]=item; else list.push(item);
+  if (!await saveList(listname, list)) return;
+  closeModal(); toast(`${item.name} saved`); SETUP?renderSetup():route(true);
+}
+async function deleteItem(listname, idx){
+  const list=[...LISTS[listname]]; const [gone]=list.splice(idx,1);
+  if (!confirm(`Delete ${gone.name}?`)) return;
+  if (!await saveList(listname, list)) return;
+  closeModal(); toast(`${gone.name} deleted`); SETUP?renderSetup():route(true);
+}
+async function testAll(listname){
+  const out=[]; for (const item of LISTS[listname]||[]){ if(!item.enabled) continue;
+    const d=await api('/api/settings/test/'+LIST_META[listname].test,{item}); out.push(`${d.ok?'✓':'✗'} ${item.name}: ${d.message}`); }
+  modal(`<div class="mh">Test results<button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div><pre>${esc(out.join('\n')||'Nothing enabled to test.')}</pre>`);
+}
+
 /* ---------- first run setup ---------- */
 let SETUP=null, STEP=0;
-const STEPS=[['admin','Account'],['audiobookshelf','Audiobookshelf'],['qbittorrent','qBittorrent'],['media','Folders'],['mam','MyAnonamouse'],['plex','Plex'],['done','Finish']];
+const STEPS=[['admin','Account'],['audiobookshelf','Audiobookshelf'],['download_clients','Download client'],['indexers','Indexer'],['media','Folders'],['plex','Plex'],['done','Finish']];
 async function renderSetup(){
   SETUP=await (await fetch('/api/setup/status')).json();
   if (SETUP.error) { SETUP=null; return renderLogin(); }
@@ -315,6 +399,8 @@ async function renderSetup(){
      <div class="fld"><b>Password</b><input class="f" id="sp" type="password" autocomplete="new-password"><div class="hint">At least 8 characters.</div></div>`;
   else if (key==='done') body=`<div class="hint">That's everything. ${Object.entries(SETUP.ready).map(([k,ok])=>`<div>${ok?'✓':'○'} ${esc(SEC[k]?SEC[k].t:k)}</div>`).join('')}</div>
      <div class="hint" style="margin-top:10px">MyAnonamouse and Plex can be added later under Settings.</div>`;
+  else if (LIST_META[key]){ await loadSchema(); LISTS={indexers:v.indexers||[], download_clients:v.download_clients||[]};
+    body=`<div class="hint" style="margin-bottom:10px">${key==='download_clients'?'Add the app that downloads for you: a torrent client (qBittorrent, Transmission, Deluge), a Usenet client (SABnzbd, NZBGet), or one of each.':'Add where Bookarr searches: MyAnonamouse, Prowlarr, or any Newznab or Torznab indexer. You can add more later under Settings, Indexers.'}</div>${providerCards(key, LISTS[key])}`; }
   else body=(key==='media'?form('general',v.general):'')+form(key,v[key])+(SEC[key].test?`<div style="margin-top:10px"><button class="btn g" onclick="testSec('${key}')">Test</button> <span id="t-${key}" class="hint"></span></div>`:'');
   $('#root').innerHTML=`<div class="login"><div class="brand"><img src="/static/icon-192.png" style="width:46px;height:46px">Bookarr</div>
    <div class="box" style="width:min(560px,94vw);text-align:left"><div class="hint">Setup · step ${STEP+1} of ${STEPS.length}</div>
@@ -322,7 +408,7 @@ async function renderSetup(){
    <div id="smsg" style="color:#fca5a5;margin-top:10px"></div>
    <div style="display:flex;gap:8px;justify-content:space-between;margin-top:16px">
      ${STEP>1?`<button class="btn g" onclick="STEP--;renderSetup()">Back</button>`:'<span></span>'}
-     <div style="display:flex;gap:8px">${['mam','plex'].includes(key)?`<button class="btn g" onclick="STEP++;renderSetup()">Skip</button>`:''}
+     <div style="display:flex;gap:8px">${['indexers','plex'].includes(key)?`<button class="btn g" onclick="STEP++;renderSetup()">Skip</button>`:''}
      <button class="btn" onclick="setupNext()">${key==='done'?'Finish':'Next'}</button></div></div></div></div>`;
   if (key==='audiobookshelf' && v.audiobookshelf.url) testSec('audiobookshelf');
 }
@@ -335,6 +421,8 @@ async function setupNext(){
   } else if (key==='done'){
     const d=await post('/api/setup/finish',{}); if(d.error) return msg(d.error);
     SETUP=null; STEP=0; return boot();
+  } else if (LIST_META[key]){
+    if (key==='download_clients' && !(LISTS.download_clients||[]).length) return msg('Add at least one download client.');
   } else {
     const b=readForm(key); if (key==='media') Object.assign(b,readForm('general'));
     const d=await post('/api/setup/save',b); if(d.error) return msg(d.error);
@@ -525,7 +613,7 @@ function reqItem(r, actions){
    <div class="c1"><div style="color:#d1d5db;font-size:12px">${esc(r.year||'')}</div><a class="tt" href="#/book/${r.asin}">${esc(r.title)}</a>
      <div style="color:var(--muted);font-size:13px">${esc(r.author)}${r.series?' · '+esc(r.series)+(r.series_seq?' #'+esc(r.series_seq):''):''}</div>
      ${r.status==='downloading'?`<div class="bar"><i style="width:${(r.progress*100).toFixed(0)}%"></i></div>`:''}
-     ${r.status==='review'&&canDo('manage')?`<div class="cands">${r.candidates.map(c=>`<div><span style="flex:1">${esc(c.title)} <span style="color:var(--muted)">· ${esc(c.narrators.join(', '))} · ${esc(c.filetype)} · ${esc(c.size)} · ${c.seeders} seeds · score ${c.score}</span></span><button class="btn sm" onclick="act(${r.id},'pick',{tid:${c.tid}})">Use</button></div>`).join('')}</div>`:''}</div>
+     ${r.status==='review'&&canDo('manage')?`<div class="cands">${r.candidates.map(c=>`<div><span style="flex:1">${protoTag(c.protocol||'torrent')} ${esc(c.release||c.title)} <span style="color:var(--muted)">· ${esc(c.indexer_name||'MyAnonamouse')}${(c.narrators||[]).length?' · '+esc(c.narrators.join(', ')):''} · ${esc(c.filetype||'?')} · ${esc(c.size)} · ${c.protocol==='usenet'?esc(c.grabs??0)+' grabs':esc(c.seeders)+' seeds'} · score ${c.score}</span></span><button class="btn sm" onclick="act(${r.id},'pick',{key:${jsq(c.key||'mam:'+c.tid)}})">Use</button></div>`).join('')}</div>`:''}</div>
    <div class="c2"><div>Status <span class="pill ${r.status}">${statusWord(r.status)}</span></div>
      <div>Type <span class="pill" style="background:${r.kind==='ebook'?'#9333ea':'#3b82f6'}">${r.kind}</span></div>
      <div class="by">Requested ${new Date(r.created*1000).toLocaleDateString()} by ${r.user_thumb?`<img src="${esc(r.user_thumb)}">`:''}${esc(r.requested_by||'')}</div>
@@ -552,7 +640,7 @@ async function pActivity(tab){
   tab=tab||'queue'; const d=await api('/api/activity');
   const tabs=`<div class="tabs">${[['queue','Queue ('+d.queue.length+')'],['history','History']].map(t=>`<a href="#/activity/${t[0]}" class="${tab===t[0]?'on':''}">${t[1]}</a>`).join('')}</div>`;
   const body = tab==='queue'
-    ? (d.queue.length?d.queue.map(r=>reqItem(r,r=>`${r.tid?`<button class="btn sm red" onclick="act(${r.id},'block')">${I('block','s')} Block &amp; search</button>`:''}<button class="btn sm g" onclick="act(${r.id},'cancel')">Cancel</button>`)).join(''):'<div class="empty">Nothing downloading right now.</div>')
+    ? (d.queue.length?d.queue.map(r=>reqItem(r,r=>`${r.release_key?`<button class="btn sm red" onclick="act(${r.id},'block')">${I('block','s')} Block &amp; search</button>`:''}<button class="btn sm g" onclick="act(${r.id},'cancel')">Cancel</button>`)).join(''):'<div class="empty">Nothing downloading right now.</div>')
     : `<div class="card"><table><tr><th>Date</th><th>Book</th><th>Event</th><th>Detail</th></tr>${d.history.map(h=>`<tr><td>${new Date(h.at*1000).toLocaleString()}</td><td>${esc(h.title)} <span style="color:var(--muted)">${h.kind}</span></td><td><span class="pill ${h.event.split(' ')[0]}">${esc(h.event)}</span></td><td style="color:var(--muted)">${esc(h.detail)}</td></tr>`).join('')}</table></div>`;
   $('#page').innerHTML='<div class="h1">Activity</div>'+tabs+body;
 }
@@ -562,7 +650,7 @@ async function pWanted(){
     if (r.status==='pending') b.push(`<button class="btn sm green" onclick="act(${r.id},'approve')">Approve</button>`);
     if (['wanted','failed','review'].includes(r.status)) b.push(`<button class="btn sm" onclick="act(${r.id},'retry')">${I('search','s')} Search now</button>`);
     b.push(`<button class="btn sm g" onclick="act(${r.id},'cancel')">Remove</button>`); return b.join('');};
-  $('#page').innerHTML=`<div class="h1">Wanted</div><div style="color:var(--muted)">Requested but not in the library yet: not on MyAnonamouse yet, needing a pick, waiting for approval, or not released.</div>
+  $('#page').innerHTML=`<div class="h1">Wanted</div><div style="color:var(--muted)">Requested but not in the library yet: not found yet, needing a pick, waiting for approval, or not released.</div>
    <div class="sh">Missing &amp; Upcoming</div>${d.requests.map(r=>reqItem(r,acts)).join('')||'<div class="empty">Nothing wanted.</div>'}
    <div class="sh">Monitored</div><div class="card"><table><tr><th>Name</th><th>Watching for</th><th>Formats</th><th>Last checked</th><th></th></tr>
    ${d.monitors.map(m=>`<tr><td><a href="${m.type==='series'?'#/series/'+enc(m.key):'#/author/'+enc(m.name)}" style="font-weight:600">${esc(m.name)}</a></td><td>${m.type==='series'?'Every missing book + new ones':'New releases'}</td>
@@ -571,7 +659,7 @@ async function pWanted(){
 async function pBlocklist(){
   const d=await api('/api/activity');
   $('#page').innerHTML=`<div class="h1">Blocklist</div><div style="color:var(--muted);margin-bottom:14px">Releases Bookarr will never grab again.</div>
-   <div class="card"><table><tr><th>Release</th><th>Reason</th><th>Blocked</th></tr>${d.blocklist.map(b=>`<tr><td>${esc(b.title)}</td><td style="color:var(--muted)">${esc(b.reason)}</td><td>${new Date(b.at*1000).toLocaleDateString()}</td></tr>`).join('')||'<tr><td colspan="3" style="color:var(--muted)">Nothing blocked.</td></tr>'}</table></div>`;
+   <div class="card"><table><tr><th>Release</th><th>Indexer</th><th>Reason</th><th>Blocked</th></tr>${d.blocklist.map(b=>`<tr><td>${esc(b.title)}</td><td style="color:var(--muted)">${esc(b.indexer||'')}</td><td style="color:var(--muted)">${esc(b.reason)}</td><td>${new Date(b.at*1000).toLocaleDateString()}</td></tr>`).join('')||'<tr><td colspan="4" style="color:var(--muted)">Nothing blocked.</td></tr>'}</table></div>`;
 }
 const PERM_LIST=[['request','Request','Can request audiobooks and ebooks'],['auto_audiobook','Auto-approve audiobooks','Audiobook requests download without your approval'],
   ['auto_ebook','Auto-approve ebooks','Ebook requests download without your approval'],['manage','Manage requests','Approve or decline everyone\'s requests, pick editions, retry'],
@@ -613,16 +701,23 @@ async function savePerms(id){ await api('/api/users',{id,...readPerms('pe')}); t
 async function pSettings(tab){
   tab=tab||'general';
   const [s,c]=await Promise.all([api('/api/status'),api('/api/settings')]); const v=c.settings, m=s.mam||{}, k=s.keepalive||{};
-  const T=[['general','General'],['services','Services'],['media','Media Management'],['rules','Rules'],['vip','VIP'],['logs','Logs'],['about','About']];
+  const T=[['general','General'],['services','Services'],['indexers','Indexers'],['clients','Download Clients'],['media','Media Management'],['rules','Rules'],['vip','VIP'],['logs','Logs'],['about','About']];
+  await loadSchema(); LISTS={indexers:v.indexers||[], download_clients:v.download_clients||[]};
   const tabs=`<div class="tabs" style="overflow-x:auto">${T.map(t=>`<a href="#/settings/${t[0]}" class="${tab===t[0]?'on':''}" style="white-space:nowrap">${t[1]}</a>`).join('')}</div>`;
   let body='';
   if (tab==='general') body=secCard('general',v.general,'saveSec')+`<div class="card" style="padding:18px;margin-bottom:14px"><div style="font-size:17px;font-weight:600">Default permissions</div>
      <div class="hint">What new users get, whether you create them or they sign in with Plex.</div>
      ${permEditor('dp', v.users.default_perms, v.users.default_quota_limit, v.users.default_quota_days)}
      <div style="margin-top:12px"><button class="btn" onclick="saveDefaults()">Save</button></div></div>`;
-  else if (tab==='services') body=`<div class="card" style="padding:14px 18px;margin-bottom:14px">MyAnonamouse: ${m.error?'⚠️ '+esc(m.error):m.username?`signed in as <b>${esc(m.username)}</b> (${esc(m.classname||'')}) · ratio ${esc(m.ratio??'?')} · unsatisfied ${esc(m.unsat??'?')} of ${esc(m.unsat_limit??'?')}`:'not connected'}
-     <div class="hint">IP registration: ${esc(k.msg||'not checked yet')} ${esc(k.ip||'')} · qBittorrent ${esc(s.qbit||'not contacted yet')}</div></div>`
-     +['audiobookshelf','qbittorrent','mam','plex'].map(x=>secCard(x,v[x],'saveSec')).join('');
+  else if (tab==='services') body=['audiobookshelf','plex'].map(x=>secCard(x,v[x],'saveSec')).join('');
+  else if (tab==='indexers') body=`<div class="sh" style="display:flex;justify-content:space-between;align-items:center">Indexers <button class="btn g sm" onclick="testAll('indexers')">Test all</button></div>
+     ${providerCards('indexers', LISTS.indexers)}
+     ${LISTS.indexers.some(x=>x.implementation==='myanonamouse')?`<div class="card" style="padding:14px 18px;margin:14px 0">MyAnonamouse: ${m.error?'⚠️ '+esc(m.error):m.username?`signed in as <b>${esc(m.username)}</b> (${esc(m.classname||'')}) · ratio ${esc(m.ratio??'?')} · unsatisfied ${esc(m.unsat??'?')} of ${esc(m.unsat_limit??'?')}`:'not checked yet'}
+       <div class="hint">IP registration: ${esc(k.msg||'not checked yet')} ${esc(k.ip||'')}. VIP and wedge options are on the VIP tab.</div></div>`:''}
+     <div style="margin-top:18px">${secCard('indexer_options',v.indexer_options,'saveSec')}</div>`;
+  else if (tab==='clients') body=`<div class="sh" style="display:flex;justify-content:space-between;align-items:center">Download Clients <button class="btn g sm" onclick="testAll('download_clients')">Test all</button></div>
+     ${providerCards('download_clients', LISTS.download_clients)}
+     <div class="hint" style="margin:10px 0 18px">With several clients for one protocol, the enabled one with the lowest priority number is used. Torrents keep seeding after import; Usenet jobs are cleaned up when “Remove completed” is on. Remote path mappings are under Media Management.</div>`;
   else if (tab==='media') body=secCard('media',v.media,'saveSec');
   else if (tab==='rules') body=secCard('rules',v.rules,'saveSec');
   else if (tab==='vip') body=`<div class="card" style="padding:18px;margin-bottom:14px"><div style="font-size:17px;font-weight:600">VIP and ratio</div>

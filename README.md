@@ -5,7 +5,7 @@ Seerr and Sonarr, but for audiobooks and ebooks.
 Bookarr gives your household a request page for books (search, series, authors, "Request"), then does the
 work: it searches **MyAnonamouse**, picks the best release, downloads it with **qBittorrent**, and files it into
 **Audiobookshelf** with clean folder names, metadata and chapters. Seeding carries on untouched because
-imports are hard links.
+imports are hard links. Prefer Usenet? Add your Newznab indexers or Prowlarr, and SABnzbd or NZBGet.
 
 <p align="center"><img src="app/static/icon-192.png" width="96" alt="Bookarr"></p>
 
@@ -30,10 +30,31 @@ imports are hard links.
 
 ## Requirements
 
-1. A [MyAnonamouse](https://www.myanonamouse.net) account.
-2. [qBittorrent](https://www.qbittorrent.org) with the Web UI turned on.
-3. [Audiobookshelf](https://www.audiobookshelf.org) with an audiobook library (and optionally an ebook library).
+1. [Audiobookshelf](https://www.audiobookshelf.org) with an audiobook library (and optionally an ebook library).
+2. At least one **download client**: qBittorrent, Transmission or Deluge for torrents; SABnzbd or NZBGet for Usenet.
+3. At least one **indexer**: a [MyAnonamouse](https://www.myanonamouse.net) account, Prowlarr, any Newznab
+   (Usenet) indexer, or any Torznab tracker through Prowlarr or Jackett.
 4. Plex is optional.
+
+## Indexers and download clients
+
+Like Sonarr, Bookarr keeps a list of each, under **Settings, Indexers** and **Settings, Download Clients**.
+Press **+**, pick a type, fill it in and press **Test**.
+
+| Indexer type | Protocol | Notes |
+| --- | --- | --- |
+| MyAnonamouse | Torrent | Adds MAM's unsatisfied limit guard, VIP, wedge and IP keepalive options |
+| Prowlarr | Both | Searches every indexer in your Prowlarr at once |
+| Newznab | Usenet | Any Usenet indexer; presets for NZBgeek, DrunkenSlug, NZBFinder and more |
+| Torznab | Torrent | Any tracker through Prowlarr or Jackett |
+
+| Download client | Protocol |
+| --- | --- |
+| qBittorrent, Transmission, Deluge | Torrent |
+| SABnzbd, NZBGet | Usenet |
+
+**Settings, Rules, Preferred protocol** decides between a torrent and an NZB when both are good matches.
+If a download fails, Bookarr blocklists that release and searches again.
 
 ## Install
 
@@ -83,10 +104,11 @@ Open `http://your-server:8767`. A setup wizard walks you through:
 1. **Admin account**.
 2. **Audiobookshelf**: URL and API key (Audiobookshelf: Settings, API Keys). Press Test, then pick your
    audiobook library and, if you want ebooks, your ebook library.
-3. **qBittorrent**: Web UI URL, username, password, categories.
-4. **Folders**: your audiobook and ebook folders as Bookarr sees them, and your Audible store.
-5. **MyAnonamouse**: a session cookie. On MAM go to Preferences, Security, create a session locked to your
-   ASN (or IP) and tick **Allow session to set dynamic seedbox**. Paste the `mam_id` value.
+3. **Download client**: add at least one (qBittorrent, Transmission, Deluge, SABnzbd or NZBGet).
+4. **Indexer**: add MyAnonamouse, Prowlarr, a Newznab indexer or a Torznab feed. For MyAnonamouse you need a
+   session cookie: on MAM go to Preferences, Security, create a session locked to your ASN (or IP) and tick
+   **Allow session to set dynamic seedbox**, then paste the `mam_id` value.
+5. **Folders**: your audiobook and ebook folders as Bookarr sees them, and your Audible store.
 6. **Plex** (optional): turn on Sign in with Plex and give your Plex server URL.
 
 Everything can be changed later under **Settings**.
@@ -107,8 +129,8 @@ mount**. So mount a single parent folder into Bookarr and qBittorrent at the **s
 └── ebooks                          <- Audiobookshelf ebook library
 ```
 
-If qBittorrent sees downloads under a different path (say `/downloads`), add a **remote path mapping**
-under Settings, Media Management (`/downloads` → `/data/downloads`). If hard links aren't possible, set
+If a download client sees downloads under a different path (say `/downloads`), add a **remote path mapping**
+under Settings, Media Management (`/downloads` → `/data/downloads`), optionally limited to that client's host. If hard links aren't possible, set
 **Import using** to copy.
 
 ## Settings reference
@@ -116,9 +138,11 @@ under Settings, Media Management (`/downloads` → `/data/downloads`). If hard l
 | Tab | What's there |
 | --- | --- |
 | General | Application URL (needed for Plex sign-in behind a proxy), Audible store and fallbacks, default permissions for new users |
-| Services | Audiobookshelf, qBittorrent, MyAnonamouse, Plex, each with a Test button |
+| Services | Audiobookshelf and Plex |
+| Indexers | Your indexers (cards with Test) and options: minimum age, retention, maximum size |
+| Download Clients | Your download clients (cards with Test) |
 | Media Management | Library folders, hard link or copy, remote path mappings, folder and file naming templates |
-| Rules | Auto grab and review scores, clear match grabbing, retry interval, preferred formats, language, unsatisfied headroom, chapter borrowing |
+| Rules | Preferred protocol, auto grab and review scores, clear match grabbing, retry interval, preferred formats, language, unsatisfied headroom, chapter borrowing |
 | VIP | Bonus point automation for MyAnonamouse (VIP on demand, keep topped up, upload credit to protect ratio, wedges, points floor) |
 | Logs, About | Recent log, version, library index rebuild, API key |
 

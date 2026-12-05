@@ -20,18 +20,13 @@ def library_dir(kind):
     return Path(config.get(f"media.library_{kind}"))
 
 
-def category(kind):
-    return config.get(f"qbittorrent.category_{kind}") or ("audiobooks" if kind == "audiobook" else "ebooks")
-
-
-def save_path(kind):
-    return config.get(f"qbittorrent.save_path_{kind}") or ""
-
-
-def map_path(remote):
-    """qBittorrent reports paths as it sees them; translate to Bookarr's view (like Sonarr's remote path mappings)."""
+def map_path(remote, host=""):
+    """Download clients report paths as they see them; translate to Bookarr's view (Sonarr's remote path
+    mappings). A mapping with a host only applies to clients at that host."""
     for m in sorted(config.get("media.path_mappings") or [], key=lambda m: -len(m.get("remote", ""))):
-        r, l = m.get("remote", "").rstrip("/"), m.get("local", "").rstrip("/")
+        r, l, h = m.get("remote", "").rstrip("/"), m.get("local", "").rstrip("/"), (m.get("host") or "").lower()
+        if h and h != (host or "").lower():
+            continue
         if r and (remote == r or remote.startswith(r + "/")):
             return l + remote[len(r):]
     return remote
@@ -190,10 +185,28 @@ def is_owned(idx, kind, book):
 
 # ---------------------------------------------------------------- MyAnonamouse
 
+def mam_session():
+    import indexers                      # late import: indexers imports core
+    ix = indexers.mam()
+    return ix.get("session") if ix else ""
+
+
+def _save_mam_session(old, new):
+    """MAM rotates the cookie now and then; store the new one on the indexer that used the old one."""
+    ixs = config.get("indexers") or []
+    changed = False
+    for ix in ixs:
+        if ix.get("implementation") == "myanonamouse" and ix.get("session") == old:
+            ix["session"] = new
+            changed = True
+    if changed:
+        config.update({"indexers": ixs})
+
+
 def mam_call(path, body=None, raw=False, timeout=45, session=None):
-    sess = session or config.get("mam.session")
+    sess = session or mam_session()
     if not sess:
-        raise RuntimeError("MyAnonamouse isn't set up yet (Settings > Services)")
+        raise RuntimeError("MyAnonamouse isn't set up (Settings > Indexers)")
     headers = {"Cookie": "mam_id=" + sess}
     data = None
     if body is not None:
@@ -205,8 +218,8 @@ def mam_call(path, body=None, raw=False, timeout=45, session=None):
         # MAM can rotate the session cookie; keep the newest one.
         for h in r.headers.get_all("Set-Cookie") or []:
             m = re.match(r"mam_id=([^;]+)", h)
-            if m and m.group(1) != sess and not session:
-                config.update({"mam": {"session": m.group(1)}})
+            if m and m.group(1) != sess:
+                _save_mam_session(sess, m.group(1))
     if raw:
         return payload
     text = payload.decode("utf-8", "replace")
@@ -215,17 +228,17 @@ def mam_call(path, body=None, raw=False, timeout=45, session=None):
     return json.loads(text)
 
 
-def mam_keepalive():
+def mam_keepalive(session=None):
     """Register the current public IP with MAM (dynamic seedbox). MAM asks for at most one call per hour."""
     req = urllib.request.Request("https://t.myanonamouse.net/json/dynamicSeedbox.php",
-                                 headers={"User-Agent": UA, "Cookie": "mam_id=" + config.get("mam.session")})
+                                 headers={"User-Agent": UA, "Cookie": "mam_id=" + (session or mam_session())})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read())
 
 
-def mam_user():
+def mam_user(session=None):
     """Ratio and unsatisfied torrent count/limit, used to stay inside MAM's rules."""
-    d = mam_call("/jsonLoad.php?snatch_summary")
+    d = mam_call("/jsonLoad.php?snatch_summary", session=session)
     ss = d.get("snatch_summary") or {}
     unsat = ss.get("unsat") or {}
     return dict(username=d.get("username"), ratio=d.get("ratio"), classname=d.get("classname"),
@@ -259,16 +272,16 @@ def _series(field):
     return out
 
 
-def mam_search(kind, book, perpage=40):
+def mam_search(kind, book, perpage=40, session=None):
     words = norm(re.sub(r":.*$", "", book["title"]))
     surname = norm(clean_author(book["author"])).split(" ")[-1] if book.get("author") else ""
     body = {"tor": {"text": f"{words} {surname}".strip(), "srchIn": ["title", "author", "series"],
                     "searchType": "all", "main_cat": [MAM_CAT[kind]], "sortType": "seedersDesc",
                     "startNumber": "0"}, "perpage": perpage}
-    res = mam_call("/tor/js/loadSearchJSONbasic.php", body).get("data") or []
+    res = mam_call("/tor/js/loadSearchJSONbasic.php", body, session=session).get("data") or []
     if not res and surname:  # retry title only
         body["tor"]["text"] = words
-        res = mam_call("/tor/js/loadSearchJSONbasic.php", body).get("data") or []
+        res = mam_call("/tor/js/loadSearchJSONbasic.php", body, session=session).get("data") or []
     return [dict(tid=int(t["id"]), title=t.get("title") or "", authors=_names(t.get("author_info")),
                  narrators=_names(t.get("narrator_info")), series=_series(t.get("series_info")),
                  filetype=(t.get("filetype") or "").lower(), size=t.get("size") or "",
@@ -367,9 +380,9 @@ def rank(kind, book, results):
     return ranked
 
 
-def mam_torrent(tid, wedge=False):
+def mam_torrent(tid, wedge=False, session=None):
     """wedge=True adds &fl: MAM spends a freeleech wedge on it (no refunds). Caller decides when that is worth it."""
-    data = mam_call(f"/tor/download.php?tid={int(tid)}" + ("&fl" if wedge else ""), raw=True)
+    data = mam_call(f"/tor/download.php?tid={int(tid)}" + ("&fl" if wedge else ""), raw=True, session=session)
     if not data.startswith(b"d"):
         raise RuntimeError("MAM did not return a torrent file: " + data[:120].decode("utf-8", "replace"))
     return data
@@ -406,60 +419,9 @@ def infohash(torrent):
 
 # ---------------------------------------------------------------- qBittorrent
 
-class Qbit:
-    def __init__(self, url=None, username=None, password=None):
-        self.url = (url or config.get("qbittorrent.url") or "").rstrip("/")
-        if not self.url:
-            raise RuntimeError("qBittorrent isn't set up yet (Settings > Services)")
-        self.jar = http.cookiejar.CookieJar()
-        self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
-        body = urllib.parse.urlencode({"username": username if username is not None else config.get("qbittorrent.username"),
-                                       "password": password if password is not None else config.get("qbittorrent.password")}).encode()
-        r = self.op.open(urllib.request.Request(self.url + "/api/v2/auth/login", data=body,
-                                                headers={"Referer": self.url}), timeout=20).read()
-        if b"Fails" in r:
-            raise RuntimeError("qBittorrent login failed")
-
-    def get(self, path, **params):
-        q = ("?" + urllib.parse.urlencode(params)) if params else ""
-        return json.loads(self.op.open(self.url + path + q, timeout=30).read() or b"null")
-
-    def post(self, path, fields):
-        return self.op.open(urllib.request.Request(self.url + path, data=urllib.parse.urlencode(fields).encode()),
-                            timeout=30).read()
-
-    def ensure_category(self, name, path=""):
-        cats = self.get("/api/v2/torrents/categories")
-        if name not in cats:
-            self.post("/api/v2/torrents/createCategory", {"category": name, "savePath": path or ""})
-
-    def version(self):
-        return self.op.open(self.url + "/api/v2/app/version", timeout=10).read().decode()
-
-    def add(self, torrent, category):
-        boundary = uuid.uuid4().hex
-        parts = []
-        for k, v in (("category", category), ("autoTMM", "true")):
-            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
-        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="torrents"; filename="b.torrent"\r\n'
-                     f'Content-Type: application/x-bittorrent\r\n\r\n'.encode() + torrent + b"\r\n")
-        parts.append(f"--{boundary}--\r\n".encode())
-        req = urllib.request.Request(self.url + "/api/v2/torrents/add", data=b"".join(parts),
-                                     headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-        r = self.op.open(req, timeout=60).read()
-        if b"Fails" in r:
-            raise RuntimeError("qBittorrent refused the torrent")
-
-    def info(self, h):
-        t = self.get("/api/v2/torrents/info", hashes=h)
-        return t[0] if t else None
-
-
 # ---------------------------------------------------------------- import
 
 HONOURS = re.compile(r"(^(sir|dame|dr\.?|professor)\s+)|(\s*,?\s+(obe|cbe|mbe|kbe|dbe|frsl|phd)\.?)+$", re.I)
-
-
 ROLES = re.compile(r"\s*(?:[-–—,:]\s*|\()\s*(?:editor|editors|ed\.|foreword|introduction|translator|contributor|compiler|adaptation)s?\)?\s*$", re.I)
 INITIALS = re.compile(r"\b([A-Z])\.\s+(?=[A-Z]\.)")
 
@@ -519,9 +481,9 @@ def _link(src, dst):
         shutil.copy2(src, dst)
 
 
-def import_files(kind, req, content_path):
+def import_files(kind, req, content_path, host=""):
     """Hard link the finished download into the library with the standard names. Returns rel path."""
-    src = Path(map_path(content_path))
+    src = Path(map_path(content_path, host))
     if not src.exists():
         raise RuntimeError(f"download not found at {src}. Check Settings > Media > path mappings")
     files = [src] if src.is_file() else sorted((p for p in src.rglob("*") if p.is_file()),
