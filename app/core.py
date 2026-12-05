@@ -460,8 +460,29 @@ class Qbit:
 HONOURS = re.compile(r"(^(sir|dame|dr\.?|professor)\s+)|(\s*,?\s+(obe|cbe|mbe|kbe|dbe|frsl|phd)\.?)+$", re.I)
 
 
+ROLES = re.compile(r"\s*(?:[-–—,:]\s*|\()\s*(?:editor|editors|ed\.|foreword|introduction|translator|contributor|compiler|adaptation)s?\)?\s*$", re.I)
+INITIALS = re.compile(r"\b([A-Z])\.\s+(?=[A-Z]\.)")
+
+
 def clean_author(name):
-    return HONOURS.sub("", (name or "").strip()).strip() or (name or "").strip()
+    """Drop honours (OBE, Sir...) and write initials one way ("George R. R. Martin" -> "George R.R. Martin"),
+    so one author never ends up split across two folders when Audible spells them differently."""
+    raw = (name or "").strip()
+    out = HONOURS.sub("", raw).strip() or raw
+    out = ROLES.sub("", out).strip(" ,-–—") or out
+    return re.sub(r"\s+", " ", INITIALS.sub(r"\1.", out))
+
+
+def _author_folder(kind, author):
+    """Reuse an existing author folder that differs only in spacing or punctuation."""
+    key = re.sub(r"[^a-z0-9]", "", author.lower())
+    try:
+        for d in library_dir(kind).iterdir():
+            if d.is_dir() and re.sub(r"[^a-z0-9]", "", d.name.lower()) == key:
+                return d.name
+    except OSError:
+        pass
+    return author
 
 
 def _fill(template, **tokens):
@@ -473,7 +494,7 @@ def _fill(template, **tokens):
 
 
 def target_dir(kind, req):
-    tokens = dict(author=clean_author(req["author"]) or "Unknown Author", title=req["title"],
+    tokens = dict(author=_author_folder(kind, safe(clean_author(req["author"]) or "Unknown Author")), title=req["title"],
                   series=req.get("series") or "", seq=seqfmt(req.get("series_seq")) or "", year=req.get("year") or "",
                   narrator=(req.get("torrent_narrators") or "").split(",")[0].strip())
     if tokens["series"] and tokens["seq"]:

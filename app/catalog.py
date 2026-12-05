@@ -54,7 +54,7 @@ def simplify(p):
     authors = [a["name"] for a in p.get("authors") or [] if " - " not in a["name"]]
     series = [r for r in p.get("relationships") or [] if r.get("relationship_type") == "series"
               and r.get("relationship_to_product") == "parent"]
-    ser = series[0] if series else None
+    ser = next((r for r in series if r.get("sequence")), series[0] if series else None)   # numbered series first
     series_all = [(r.get("asin"), r.get("sequence") or "", r.get("title") or "") for r in series if r.get("asin")]
     if not ser and p.get("series"):
         s0 = p["series"][0]
@@ -147,25 +147,32 @@ def series(series_asin):
             if any(r.get("relationship_to_product") == "child" for r in p.get("relationships") or []):
                 break
         kids = [r for r in p.get("relationships") or [] if r.get("relationship_to_product") == "child"]
-        return {"title": p.get("title") or "", "kids": [(r["asin"], r.get("sequence") or r.get("sort") or "") for r in kids]}
-    meta = _cache_list("series:" + series_asin, 86400, fetch)
-    books = products([a for a, _ in meta["kids"]])
+        # "sequence" is the real book number; "sort" is only Audible's display order (anthologies and
+        # companions have a sort but no number, and must not be filed as "book 7").
+        return {"title": p.get("title") or "", "kids": [(r["asin"], r.get("sequence") or "", r.get("sort") or "") for r in kids]}
+    meta = _cache_list("series2:" + series_asin, 86400, fetch)
+    books = products([k[0] for k in meta["kids"]])
     by_seq = {}
-    for a, seq in meta["kids"]:
+    for a, seq, sort in meta["kids"]:
         b = books.get(a)
         if not b or not good(b):
             continue
-        b["series_seq"] = b["series_seq"] or seq
-        key = seq or a
+        if seq:
+            b["series"], b["series_asin"], b["series_seq"] = meta["title"], series_asin, seq
+        b["_sort"] = sort
+        # unnumbered editions of one book ("Ice & Fire" / "Ice and Fire", "HBO Tie-In Edition") count once
+        key = seq or re.sub(r"[^a-z0-9]", "", re.sub(r"\s*\([^)]*\)", "", b["title"]).lower().replace("&", "and"))
         cur = by_seq.get(key)
         # prefer unabridged, then longer (full cast trimmed versions are shorter)
         if not cur or (cur["abridged"], -cur["minutes"]) > (b["abridged"], -b["minutes"]):
             by_seq[key] = b
     def order(b):
-        try:
-            return float(b["series_seq"])
-        except ValueError:
-            return 9999
+        for v in (b["series_seq"] if b.get("series_asin") == series_asin else "", b.get("_sort")):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                pass
+        return 9999
     return {"asin": series_asin, "title": meta["title"], "books": sorted(by_seq.values(), key=order)}
 
 
