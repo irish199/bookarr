@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2 (2026-12-06)
+
+1. The placeholder for books without cover art now shows the book's title and author, so you can tell
+   what it is at a glance.
+
 ## 1.1.1 (2026-12-06)
 
 1. Books without cover art yet (often upcoming releases) show a "No cover yet" placeholder instead of a
