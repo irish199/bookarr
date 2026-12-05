@@ -494,15 +494,25 @@ def step_search(r):
 
 
 def step_download(r, qb):
+    # Stay inside MAM's unsatisfied limit. Fail closed: no stats, no download. Grabs from the last
+    # 15 minutes are counted too, because MAM's own count can lag behind a burst of snatches.
+    recent = [t for t in state.setdefault("recent_grabs", []) if time.time() - t < 900]
+    state["recent_grabs"] = recent
     try:
         u = core.mam_user()
         state["mam"] = u
-        if u.get("unsat") is not None and u.get("unsat_limit") and u["unsat"] >= u["unsat_limit"] - int(config.get("rules.unsat_margin")):
-            upd(r["id"], status="waiting", next_try=time.time() + 1800,
-                detail=f"At MAM's unsatisfied limit ({u['unsat']}/{u['unsat_limit']})")
-            return
     except Exception as e:
-        log(f"MAM stats unavailable: {e}")
+        upd(r["id"], status="waiting", next_try=time.time() + 900, detail=f"Waiting: couldn't read MAM stats ({e})")
+        log(f"MAM stats unavailable, holding downloads: {e}")
+        return
+    if u.get("unsat") is None or not u.get("unsat_limit"):
+        upd(r["id"], status="waiting", next_try=time.time() + 900, detail="Waiting: MAM didn't report your unsatisfied limit")
+        return
+    used = u["unsat"] + len(recent)
+    if used >= u["unsat_limit"] - int(config.get("rules.unsat_margin")):
+        upd(r["id"], status="waiting", next_try=time.time() + 1800,
+            detail=f"At MAM's unsatisfied limit ({u['unsat']}/{u['unsat_limit']}, {len(recent)} just grabbed)")
+        return
     cand = next((c for c in json.loads(r.get("candidates") or "[]") if c["tid"] == r["tid"]), {})
     wedge = False
     if vip_settings()["use_wedges"] and cand and not cand.get("free"):
@@ -513,6 +523,7 @@ def step_download(r, qb):
         hist(r, "wedge", "Used a freeleech wedge on this download")
         log(f"#{r['id']} {r['title']}: used a freeleech wedge")
     h = core.infohash(torrent)
+    state.setdefault("recent_grabs", []).append(time.time())
     if not qb.info(h):
         cat = core.category(r["kind"])
         qb.ensure_category(cat, core.save_path(r["kind"]))

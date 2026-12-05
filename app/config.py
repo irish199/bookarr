@@ -66,7 +66,7 @@ DEFAULTS = {
         "audio_formats": ["m4b", "mp3", "m4a", "flac"],
         "ebook_formats": ["epub", "azw3", "mobi", "pdf"],
         "language": "ENG",
-        "unsat_margin": 2,
+        "unsat_margin": 5,
         "chapter_lookup": True,
     },
     "vip": {
