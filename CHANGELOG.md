@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1 (2026-12-06)
+
+1. Books without cover art yet (often upcoming releases) show a "No cover yet" placeholder instead of a
+   broken image, and so does any cover that fails to load.
+
 ## 1.1.0 (2026-12-06)
 
 Indexers and download clients, Sonarr style:

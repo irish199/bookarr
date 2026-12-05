@@ -162,6 +162,9 @@ pre{white-space:pre-wrap;font-size:12px;color:#d1d5db;max-height:420px;overflow:
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const jsq=v=>esc(JSON.stringify(String(v??'')));   // a JS/CSS string literal that is safe inside an HTML attribute
+const NOCOVER='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><rect width="200" height="200" fill="#1f2937"/><g fill="none" stroke="#6b7280" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(52 58) scale(4)"><path d="M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25"/></g><text x="100" y="178" text-anchor="middle" font-family="sans-serif" font-size="15" fill="#9ca3af">No cover yet</text></svg>');
+// cover src with a placeholder when Audible has no artwork yet, or the image fails to load
+const cov=u=>`src="${esc(u||NOCOVER)}" onerror="this.onerror=null;this.src=NOCOVER"`;
 const enc=encodeURIComponent, hm=m=>m?`${Math.floor(m/60)}h ${m%60}m`:'';
 const P={
  discover:'M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456Z',
@@ -468,7 +471,7 @@ function tcard(b, opts={}){
   if (b.asin) CACHE[b.asin]=b;
   const href = b.asin?`#/book/${b.asin}`:'#';
   const type = opts.type || (b.kind==='ebook'?'ebook':'audiobook');
-  return `<div><a class="tc" href="${href}" style="${opts.w?'width:'+opts.w+'px':''}"><img src="${esc(b.cover)}" loading="lazy" alt="">
+  return `<div><a class="tc" href="${href}" style="${opts.w?'width:'+opts.w+'px':''}"><img ${cov(b.cover)} loading="lazy" alt="">
    <span class="tb ${type==='ebook'?'e':''}">${type}</span>${statusIcon(b)}
    <div class="ov"><div class="y">${esc(opts.sub??b.year??'')}</div><div class="t">${esc(b.title)}</div></div></a>
    ${opts.caption?`<div class="cap" style="width:${opts.w||150}px">${esc(b.title)}</div><div class="cap2" style="width:${opts.w||150}px">${esc(opts.caption)}</div>`:''}</div>`;
@@ -481,7 +484,7 @@ function rcard(r){
    <div class="by">${r.user_thumb?`<img src="${esc(r.user_thumb)}">`:''}${esc(r.requested_by||'')}</div>
    <div class="kv">Type <span class="pill ${r.kind==='ebook'?'':'requested'}" style="${r.kind==='ebook'?'background:#9333ea':''}">${r.kind}</span></div>
    <div class="kv">Status <span class="pill ${r.status}">${statusWord(r.status)}</span></div></div>
-   <img class="p" src="${esc(r.cover)}"></a>`;
+   <img class="p" ${cov(r.cover)}></a>`;
 }
 function slider(title, items, href){
   if (!items||!items.length) return '';
@@ -542,7 +545,7 @@ async function pBook(asin){
   const meta=[hm(b.minutes), b.genres&&b.genres[0], b.abridged?'Abridged':''].filter(Boolean).join(' | ');
   const fact=(k,v)=>v?`<div class="f"><b>${k}</b><span>${v}</span></div>`:'';
   const have=k=>b['own_'+k]?'<span class="pill done">Available</span>':b['req_'+k]?`<span class="pill ${b['req_'+k]}">${statusWord(b['req_'+k])}</span>`:'<span style="color:var(--muted)">Not requested</span>';
-  $('#page').innerHTML=`<div class="detail"><div class="dh"><img class="poster" src="${esc(b.cover)}">
+  $('#page').innerHTML=`<div class="detail"><div class="dh"><img class="poster" ${cov(b.cover)}>
     <div class="ti">${st}<h1>${esc(b.title)} ${b.year?`<small>(${esc(b.year)})</small>`:''}</h1><div class="sub">${esc(meta)}</div></div>
     <div class="acts">${requestControl(b,d.abs||{})}${canDo('monitor')&&s?`<a class="btn g" href="#/series/${s.asin}" title="Monitor series">${I('eye','s')}</a>`:''}</div></div>
    <div class="dbody"><div class="l">${b.subtitle?`<p class="tagline">${esc(b.subtitle)}</p>`:''}
@@ -576,7 +579,7 @@ async function pSeries(asin){
   const s=await api('/api/series/'+asin); const have=s.books.filter(b=>b.own_audiobook).length;
   setBackdrop(s.books[0]?.cover);
   const missing=s.books.filter(b=>!b.own_audiobook && !b.req_audiobook && !(b.release>today()));
-  $('#page').innerHTML=`<div class="detail"><div class="dh"><img class="poster" src="${esc(s.books[0]?.cover||'')}">
+  $('#page').innerHTML=`<div class="detail"><div class="dh"><img class="poster" ${cov(s.books[0]?.cover||'')}>
    <div class="ti">${have===s.books.length?'<span class="pill done">Available</span>':have?'<span class="pill done" style="background:#15803d">Partially Available</span>':''}
    <h1>${esc(s.title)}</h1><div class="sub">${s.books.length} books | ${have} in your library | ${esc(s.books[0]?.author||'')}</div></div>
    <div class="acts">${missing.length?`<button class="btn" onclick="reqAll()">${I('down','s')} Request ${missing.length} Missing</button>`:''}${monitorCtl('series',s.asin,s.title,s.monitor)}</div></div>
@@ -596,7 +599,7 @@ async function pSeriesList(){
   const d=await api('/api/library');
   if (!d.ready){ $('#page').innerHTML='<div class="empty">Building your library index…</div>'; setTimeout(()=>route(true),8000); return; }
   $('#page').innerHTML=`<div class="h1">Series</div><div style="color:var(--muted);margin-bottom:14px">${d.series.length} series in your library</div>
-   <div class="grid">${d.series.map(s=>`<div><a class="tc" href="#/series/${s.asin}"><img src="${esc(s.cover)}" loading="lazy">
+   <div class="grid">${d.series.map(s=>`<div><a class="tc" href="#/series/${s.asin}"><img ${cov(s.cover)} loading="lazy">
      <span class="tb">${s.have}/${s.total}</span>${s.have>=s.total?`<span class="st ok"><svg viewBox="0 0 24 24"><path d="${P.check}"/></svg></span>`:''}
      <div class="ov"><div class="y">${esc(s.author)}</div><div class="t">${esc(s.title)}</div></div></a>
      <div class="cap">${esc(s.title)}</div><div class="sbar"><i style="width:${Math.round(100*s.have/Math.max(1,s.total))}%"></i></div></div>`).join('')}</div>`;
@@ -609,7 +612,7 @@ async function pAuthors(){
 }
 function reqItem(r, actions){
   return `<div class="ri"><div class="bg" style="background-image:url(${jsq(r.cover)})"></div>
-   <a href="#/book/${r.asin}"><img class="p" src="${esc(r.cover)}"></a>
+   <a href="#/book/${r.asin}"><img class="p" ${cov(r.cover)}></a>
    <div class="c1"><div style="color:#d1d5db;font-size:12px">${esc(r.year||'')}</div><a class="tt" href="#/book/${r.asin}">${esc(r.title)}</a>
      <div style="color:var(--muted);font-size:13px">${esc(r.author)}${r.series?' · '+esc(r.series)+(r.series_seq?' #'+esc(r.series_seq):''):''}</div>
      ${r.status==='downloading'?`<div class="bar"><i style="width:${(r.progress*100).toFixed(0)}%"></i></div>`:''}
