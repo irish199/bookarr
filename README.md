@@ -61,9 +61,11 @@ A fuller example with qBittorrent and Audiobookshelf is in [docker-compose.yml](
 
 ### Unraid
 
-Use the template in [unraid/bookarr.xml](unraid/bookarr.xml): copy it to
-`/boot/config/plugins/dockerMan/templates-user/my-bookarr.xml`, then add the container from
-Docker, Add Container, and pick **bookarr** from the template list.
+Bookarr is in **Community Applications**: open the **Apps** tab, search for **bookarr** and click Install.
+Set **Data** to the share that holds both your downloads and your book folders (see
+[Folders and hard links](#folders-and-hard-links)), then open the web UI to run the setup wizard.
+
+The template lives in [irish199/unraid-templates](https://github.com/irish199/unraid-templates).
 
 ### Environment variables
 
