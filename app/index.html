@@ -299,7 +299,8 @@ const SEC={
  indexer_options:{t:'Options',d:'Apply to every indexer, like Sonarr.',f:[
   ['minimum_age','Minimum age (minutes)','number','Usenet only. Gives new posts time to reach your Usenet provider before Bookarr grabs them.'],
   ['retention','Retention (days)','number','Usenet only. Your provider’s retention; older posts are skipped. 0 for unlimited.'],
-  ['maximum_size','Maximum size (MB)','number','Skip releases bigger than this. 0 for unlimited.']]},
+  ['maximum_size','Maximum size (MB)','number','Skip releases bigger than this. 0 for unlimited.'],
+  ['rss_interval','RSS sync interval (minutes)','number','How often to read each indexer’s newest releases and grab books you’re waiting for. 0 turns it off. 15 is a good default.']]},
 };
 let LIBS=null;
 function field(sec,[k,label,type,help],v){

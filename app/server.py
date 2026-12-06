@@ -626,6 +626,55 @@ def step_search(r):
             detail=f"{note}. Checking every {config.get('rules.retry_hours')} hours.")
 
 
+def rss_sync(force=False):
+    """Sonarr's RSS sync: read each indexer's newest releases once and grab any that are clearly a book you're
+    waiting for. Far fewer API calls than searching for every wanted book, and new books are found sooner."""
+    every = float(config.get("indexer_options.rss_interval") or 0)
+    if not every and not force:
+        return
+    if not force and time.time() - state.get("last_rss", 0) < every * 60:
+        return
+    state["last_rss"] = time.time()
+    waiting = q("SELECT * FROM requests WHERE status='wanted'")
+    if not waiting:
+        return
+    have = {p for p in ("torrent", "usenet") if clients.for_protocol(p)}
+    skip = blocked()
+    feeds = {}
+    for cfg in indexers.configured():
+        if not cfg.get("rss", True):
+            continue
+        ix = indexers.get(cfg)
+        for kind in {r["kind"] for r in waiting}:
+            try:
+                feeds[(cfg["id"], kind)] = (ix, ix.rss(kind))
+            except Exception as e:
+                state["indexer_errors"][cfg["id"]] = (f"RSS: {str(e)[:180]}", time.time())
+    grabbed = 0
+    for r in waiting:
+        cands = []
+        for (iid, kind), (ix, raw) in feeds.items():
+            if kind == r["kind"] and raw:
+                try:
+                    cands += ix.cands_for(raw, kind, dict(r))
+                except Exception as e:
+                    log(f"RSS {ix.name}: {e}")
+        cands = [c for c in cands if c["key"] not in skip and c["protocol"] in have and not fit_reason(c, dict(r))]
+        if not cands:
+            continue
+        ranked = core.rank(r["kind"], dict(r), cands)
+        ranked.sort(key=lambda c: (-c["score"], int(c.get("priority") or 25), -c.get("seeders", 0)))
+        best, why = choose(r, ranked)
+        if best:
+            upd(r["id"], status="ready", release_key=best["key"], protocol=best["protocol"], indexer_id=best["indexer"],
+                tid=best.get("tid"), torrent_title=best["release"] or best["title"], candidates=json.dumps(ranked[:15]),
+                torrent_narrators=", ".join(best.get("narrators") or []), detail=f"Found by RSS sync: {describe(best)} · {why}")
+            hist(r, "found", f"RSS sync: {describe(best)} · {why}")
+            log(f"#{r['id']} {r['title']}: found by RSS sync ({describe(best)})")
+            grabbed += 1
+    state["rss_result"] = f"{time.strftime('%H:%M')}: {sum(len(v[1] or []) for v in feeds.values())} new releases checked, {grabbed} grabbed"
+
+
 def mam_guard(r):
     """Stay inside MAM's unsatisfied limit. Fail closed: no stats, no download. Grabs from the last 15 minutes
     count too, because MAM's own count lags behind a burst of snatches. Returns a wait reason or None."""
@@ -944,6 +993,10 @@ def housekeeping():
         sync_lists()
     except Exception as e:
         log(f"lists: {e}")
+    try:
+        rss_sync()
+    except Exception as e:
+        log(f"RSS sync: {e}")
     q("DELETE FROM sessions WHERE created<?", now - SESSION_DAYS * 86400)
     if (now - lib["built"] > DISCOVER_EVERY or lib.get("refresh_due")) and not lib["building"] and config.ready()["audiobookshelf"]:
         threading.Thread(target=build_library, daemon=True).start()
@@ -1060,7 +1113,7 @@ EDITABLE = {
     "general": {"app_url": _url, "audible_region": _str, "fallback_regions": _list, "check_updates": _bool},
     "backup": {"enabled": _bool, "interval_hours": lambda v: max(1, _int(v)), "keep": lambda v: max(1, min(100, _int(v)))},
     "audiobookshelf": {"url": _url, "token": _str, "public_url": _url, "library_audiobook": _str, "library_ebook": _str},
-    "indexer_options": {"minimum_age": _int, "retention": _int, "maximum_size": _int},
+    "indexer_options": {"minimum_age": _int, "retention": _int, "maximum_size": _int, "rss_interval": lambda v: max(0, _int(v))},
     "profile": {"allowed_audio": _list, "allowed_ebook": _list, "min_kbps": _int, "max_kbps": _int, "must_contain": _list,
                 "must_not_contain": _list, "preferred_words": _list, "preferred_narrators": _list},
     "plex": {"enabled": _bool, "url": _url},
@@ -1691,6 +1744,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send({"ok": True, "file": send_to_kindle(user, asin)})
                 except Exception as e:
                     return self.send({"error": str(e)}, 400)
+            if p == "/api/rss/sync" and admin:
+                threading.Thread(target=rss_sync, kwargs={"force": True}, daemon=True).start()
+                return self.send({"ok": True})
             if p == "/api/lists/sync" and admin:
                 state.setdefault("list_checked", {}).clear()
                 threading.Thread(target=sync_lists, daemon=True).start()

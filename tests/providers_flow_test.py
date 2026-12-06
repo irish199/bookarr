@@ -69,7 +69,7 @@ class Mock(BaseHTTPRequestHandler):
             if qs["t"] == "caps":
                 return self.reply(b'<caps><server title="MockNZB"/></caps>', "text/xml")
             if qs["t"] == "search":
-                RESULTS.append(qs["q"])
+                RESULTS.append(qs.get("q", "<rss>"))
                 return self.reply(rss([
                     ("Brandon Sanderson - The Way of Kings (Read by Michael Kramer, Kate Reading) [m4b]", "good1", 2_000_000_000, 40),
                     ("Brandon Sanderson - Stormlight Archive 1-4 Collection [mp3]", "bundle", 9_000_000_000, 5),
@@ -451,6 +451,20 @@ job = DL / "eb" / "job"; job.mkdir(parents=True)
 core.import_files("ebook", dict(FAKE_BOOK, kind="ebook"), str(job), mapped=True)
 check("ebook also placed in the extra folder", any(extra.rglob("*.epub")))
 api_srv.shutdown()
+
+# 10: RSS sync
+server.q("UPDATE requests SET status='cancelled'")
+server.q("DELETE FROM release_blocklist")
+config.update({"rules": {"protocol": "usenet"}, "profile": {}, "indexer_options": {"rss_interval": 0}})
+rid5 = req()
+server.upd(rid5, status="wanted")
+server.rss_sync()
+check("RSS sync off when the interval is 0", row(rid5)["status"] == "wanted")
+before = RESULTS.count("<rss>")
+server.rss_sync(force=True)
+r5 = row(rid5)
+check("RSS sync read the feed", RESULTS.count("<rss>") > before)
+check("RSS sync grabbed the waiting book", r5["status"] == "ready" and "RSS sync" in r5["detail"], r5["detail"])
 
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

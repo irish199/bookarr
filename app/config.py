@@ -40,6 +40,7 @@ DEFAULTS = {
         "minimum_age": 0,                 # minutes; Usenet only, gives new posts time to propagate
         "retention": 0,                   # days; Usenet only, 0 = unlimited
         "maximum_size": 0,                # MB; 0 = unlimited
+        "rss_interval": 15,               # minutes between RSS syncs; 0 = off
     },
     "plex": {
         "enabled": False,                 # allow "Sign in with Plex" for people with access to this server

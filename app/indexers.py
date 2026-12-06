@@ -28,6 +28,7 @@ COMMON = [
     ("name", "Name", "text", "", ""),
     ("enabled", "Enable", "bool", "Use this indexer for searches.", True),
     ("priority", "Priority", "number", "1 to 50, lower is preferred when two releases score the same.", 25),
+    ("rss", "RSS sync", "bool", "Check this indexer's newest releases every few minutes for books you're waiting for.", True),
 ]
 IMPLEMENTATIONS = {
     "myanonamouse": {
@@ -187,6 +188,13 @@ class Base:
         """None if a download may start now, else the reason to wait."""
         return None
 
+    def rss(self, kind):
+        """Newest releases, without search words (for RSS sync). Raw items for cands_for()."""
+        return []
+
+    def cands_for(self, raw, kind, book):
+        return raw
+
 
 class MyAnonamouse(Base):
     protocol = "torrent"
@@ -203,6 +211,13 @@ class MyAnonamouse(Base):
 
     def download(self, cand, wedge=False):
         return "torrent", core.mam_torrent(cand["_tid"], wedge=wedge, session=self.cfg.get("session"))
+
+    def rss(self, kind):
+        """MAM's newest torrents in the category (one call), already in candidate form."""
+        out = []
+        for t in core.mam_latest(kind, session=self.cfg.get("session")):
+            out.append(self.cand(key=f"mam:{t['tid']}", protocol="torrent", release=t["title"], _tid=t["tid"], **t))
+        return out
 
 
 class _Feed(Base):
@@ -259,6 +274,16 @@ class _Feed(Base):
             found = root.findall("./channel/item")
             if found or not surname:
                 break
+        return self.cands_for(found, kind, book)
+
+    def rss(self, kind):
+        """Newest releases in the category (no search words): Sonarr's RSS sync."""
+        if not self._budget_ok():
+            return []
+        cat = (self.cfg.get("cat_" + kind) or CATS[kind]).replace(" ", "")
+        return self._api({"t": "search", "cat": cat, "extended": 1, "limit": 100}).findall("./channel/item")
+
+    def cands_for(self, found, kind, book):
         out = []
         for item in found:
             a = {x.get("name"): x.get("value") for x in item.findall("newznab:attr", NS) + item.findall("torznab:attr", NS)}
@@ -345,6 +370,17 @@ class Prowlarr(Base):
         if not res and surname:
             params["query"] = words
             res = self._get("/api/v1/search", **params) or []
+        return self.cands_for(res, kind, book)
+
+    def rss(self, kind):
+        cats = [c.strip() for c in (self.cfg.get("cat_" + kind) or CATS[kind]).split(",") if c.strip()]
+        params = {"query": "", "type": "search", "categories": cats, "limit": 100}
+        ids = [x.strip() for x in str(self.cfg.get("indexer_ids") or "").split(",") if x.strip()]
+        if ids:
+            params["indexerIds"] = ids
+        return self._get("/api/v1/search", **params) or []
+
+    def cands_for(self, res, kind, book):
         out = []
         for r in res:
             proto = "usenet" if r.get("protocol") == "usenet" else "torrent"

@@ -287,14 +287,25 @@ def mam_search(kind, book, perpage=40, session=None):
     if not res and surname:  # retry title only
         body["tor"]["text"] = words
         res = mam_call("/tor/js/loadSearchJSONbasic.php", body, session=session).get("data") or []
-    return [dict(tid=int(t["id"]), title=t.get("title") or "", authors=_names(t.get("author_info")),
+    return [_mam_row(t) for t in res]
+
+
+def _mam_row(t):
+    return dict(tid=int(t["id"]), title=t.get("title") or "", authors=_names(t.get("author_info")),
                  narrators=_names(t.get("narrator_info")), series=_series(t.get("series_info")),
                  filetype=(t.get("filetype") or "").lower(), size=t.get("size") or "",
                  seeders=int(t.get("seeders") or 0), lang=(t.get("lang_code") or "").upper(),
                  free=bool(int(t.get("free") or 0) or int(t.get("personal_freeleech") or 0) or int(t.get("fl_vip") or 0)),
                  snatched=bool(t.get("my_snatched")), catname=t.get("catname") or "",
-                 minutes=_mediainfo_minutes(t.get("mediainfo")), vip=bool(int(t.get("vip") or 0)))
-            for t in res]
+                minutes=_mediainfo_minutes(t.get("mediainfo")), vip=bool(int(t.get("vip") or 0)))
+
+
+def mam_latest(kind, perpage=50, session=None):
+    """Newest torrents in a category, for RSS sync."""
+    body = {"tor": {"text": "", "srchIn": ["title"], "searchType": "all", "main_cat": [MAM_CAT[kind]],
+                    "sortType": "dateDesc", "startNumber": "0"}, "perpage": perpage}
+    res = mam_call("/tor/js/loadSearchJSONbasic.php", body, session=session).get("data") or []
+    return [_mam_row(t) for t in res]
 
 
 def _mediainfo_minutes(mi):
