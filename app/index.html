@@ -229,8 +229,10 @@ async function renderLogin(msg){
    <form onsubmit="localLogin();return false" style="display:flex;flex-direction:column;gap:10px;text-align:left">
      <input class="f" id="lu" placeholder="Username" autocomplete="username"><input class="f" id="lp" type="password" placeholder="Password" autocomplete="current-password">
      <button class="btn" style="justify-content:center;height:42px">Sign in</button></form>
-   ${m.plex?`<div style="color:var(--muted);margin:14px 0">or</div><button class="btn plex" onclick="plexLogin()">Sign in with Plex</button>`:''}
-   <div id="lmsg" style="color:#fca5a5;margin-top:12px">${esc(msg||'')}</div></div></div>`;
+   ${m.plex||m.oidc?`<div style="color:var(--muted);margin:14px 0">or</div>`:''}
+   ${m.oidc?`<a class="btn" style="width:100%;justify-content:center;height:42px;margin-bottom:8px;background:#374151" href="/api/auth/oidc/start">Sign in with ${esc(m.oidc)}</a>`:''}
+   ${m.plex?`<button class="btn plex" onclick="plexLogin()">Sign in with Plex</button>`:''}
+   <div id="lmsg" style="color:#fca5a5;margin-top:12px">${esc(msg||new URLSearchParams(location.search).get('sso_error')||'')}</div></div></div>`;
 }
 async function localLogin(){
   const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('#lu').value,password:$('#lp').value})});
@@ -262,6 +264,16 @@ const SEC={
   ['library_audiobook','Audiobook library','lib','Press Test to load your libraries.'],
   ['library_ebook','Ebook library','lib','Optional. Leave on None to turn ebooks off.'],
   ['public_url','Public URL','text','Optional. The address users open for “Play” links, if different from the URL above.']]},
+ oidc:{t:'Single sign-on (OpenID Connect)',d:'Optional. Sign in with Authentik, Authelia, Keycloak, Pocket ID or any OpenID Connect provider. Needs the Application URL (General) set. Create an OAuth2/OpenID application in your provider with the redirect URI shown by Test.',test:'oidc',f:[
+  ['enabled','Allow single sign-on','bool','Adds a “Sign in with …” button.'],
+  ['name','Button name','text','e.g. Authentik'],
+  ['issuer','Issuer URL','text','Your provider’s issuer, e.g. https://auth.example.com/application/o/bookarr/'],
+  ['client_id','Client ID','text',''],['client_secret','Client secret','password','Leave empty for a public client.'],
+  ['scopes','Scopes','text','openid profile email, plus groups if you use the group options.'],
+  ['username_claim','Username claim','text','Usually preferred_username.'],
+  ['allowed_group','Only allow group','text','Optional. Only members of this group can sign in.'],
+  ['admin_group','Admin group','text','Optional. Members of this group are Bookarr admins.'],
+  ['auto_create','Create accounts automatically','bool','Make a Bookarr account (with the default permissions) the first time someone signs in.']]},
  plex:{t:'Plex',d:'Optional. Lets people sign in with Plex, like Seerr.',test:'plex',f:[
   ['enabled','Allow “Sign in with Plex”','bool','Anyone with access to this Plex server can sign in. The server owner becomes an admin.'],
   ['url','Plex server URL','text','e.g. http://plex:32400']]},
@@ -459,7 +471,7 @@ async function systemTab(){
    <div class="card" style="padding:18px;margin-bottom:14px"><div style="font-size:17px;font-weight:600">About</div><div class="facts" style="border:0;margin-top:6px">
      <div class="f"><b>Version</b><span>${esc(st.version)}</span></div><div class="f"><b>Running since</b><span>${new Date(st.started*1000).toLocaleString()}</span></div>
      <div class="f"><b>Library index</b><span>${st.library_built?new Date(st.library_built*1000).toLocaleString():'not built yet'}</span></div>
-     <div class="f"><b>API key</b><span>${esc(st.api_key_hint)} (in config.json; LAN only)</span></div>
+     <div class="f"><b>API key</b><span id="apikey">${esc(st.api_key_hint)} <button class="btn g sm" onclick="api('/api/system/apikey').then(d=>{ $('#apikey').textContent=d.api_key||d.error||'Only on your home network'; })">Show</button></span></div>
      <div class="f"><b>Project</b><span><a href="https://github.com/irish199/bookarr" target="_blank" rel="noopener" style="color:#818cf8">github.com/irish199/bookarr</a></span></div></div>
      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn g" onclick="api('/api/refresh',{}).then(()=>toast('Rebuilding in the background'))">${I('refresh','s')} Rebuild library index</button>
      <button class="btn g" onclick="if(confirm('Make a new API key? Scripts using the old one will stop working.'))api('/api/settings/api-key',{}).then(()=>route(true))">New API key</button></div></div>`;
@@ -501,7 +513,7 @@ function providerCards(listname, items){
   const sc=SCHEMA[listname];
   return `<div class="pgrid">${items.map((x,i)=>{ const impl=sc[x.implementation]||{label:x.implementation,protocol:''};
     return `<div class="pcard" onclick="editItem('${listname}',${i})"><div class="pt">${esc(x.name)}</div>
-      <div class="hint">${esc(impl.label)}</div><div class="tags" style="margin-top:8px">${protoTag(impl.protocol)}
+      <div class="hint">${esc(impl.label)}${x.prowlarr_id?' · managed by Prowlarr':''}</div><div class="tags" style="margin-top:8px">${protoTag(impl.protocol)}
       <span class="tag" style="${x.enabled?'background:#166534;border-color:#16a34a':''}">${x.enabled?'Enabled':'Disabled'}</span>
       ${x.priority!=null?`<span class="tag">Priority: ${esc(x.priority)}</span>`:''}${listname==='notifications'?(SCHEMA.events||[]).filter(e=>x[e[0]]).map(e=>`<span class="tag">${esc(e[1])}</span>`).join(''):''}</div></div>`;}).join('')}
     <div class="pcard padd" onclick="pickImpl('${listname}')">+</div></div>`;
@@ -907,11 +919,12 @@ async function pSettings(tab){
      <div class="hint">What new users get, whether you create them or they sign in with Plex.</div>
      ${permEditor('dp', v.users.default_perms, v.users.default_quota_limit, v.users.default_quota_days)}
      <div style="margin-top:12px"><button class="btn" onclick="saveDefaults()">Save</button></div></div>`;
-  else if (tab==='services') body=['audiobookshelf','plex'].map(x=>secCard(x,v[x],'saveSec')).join('');
+  else if (tab==='services') body=['audiobookshelf','plex','oidc'].map(x=>secCard(x,v[x],'saveSec')).join('');
   else if (tab==='indexers') body=`<div class="sh" style="display:flex;justify-content:space-between;align-items:center">Indexers <button class="btn g sm" onclick="testAll('indexers')">Test all</button></div>
      ${providerCards('indexers', LISTS.indexers)}
      ${LISTS.indexers.some(x=>x.implementation==='myanonamouse')?`<div class="card" style="padding:14px 18px;margin:14px 0">MyAnonamouse: ${m.error?'⚠️ '+esc(m.error):m.username?`signed in as <b>${esc(m.username)}</b> (${esc(m.classname||'')}) · ratio ${esc(m.ratio??'?')} · unsatisfied ${esc(m.unsat??'?')} of ${esc(m.unsat_limit??'?')}`:'not checked yet'}
        <div class="hint">IP registration: ${esc(k.msg||'not checked yet')} ${esc(k.ip||'')}. VIP and wedge options are on the VIP tab.</div></div>`:''}
+     <div class="hint" style="margin-top:10px">Use Prowlarr? Add Bookarr there as an app (Settings, Apps, +, <b>Readarr</b>), with Bookarr's address and API key (Settings, System). Prowlarr then keeps these indexers in sync for you.</div>
      <div style="margin-top:18px">${secCard('indexer_options',v.indexer_options,'saveSec')}</div>`;
   else if (tab==='clients') body=`<div class="sh" style="display:flex;justify-content:space-between;align-items:center">Download Clients <button class="btn g sm" onclick="testAll('download_clients')">Test all</button></div>
      ${providerCards('download_clients', LISTS.download_clients)}

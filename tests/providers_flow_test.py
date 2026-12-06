@@ -24,6 +24,7 @@ for d in (DL, LIB / "audiobooks", LIB / "ebooks"):
 
 NZB = b'<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file subject="x"></file></nzb>'
 SAB = {"jobs": {}, "fail_next": False, "deleted": []}
+OIDC = {"nonce": "", "groups": ["bookarr-admins"]}
 HOOKS = []
 RESULTS = []
 
@@ -87,6 +88,17 @@ class Mock(BaseHTTPRequestHandler):
                 return self.reply([{"title": "The Way of Kings - Brandon Sanderson [m4b]", "guid": "pg1", "protocol": "torrent",
                                     "seeders": 12, "size": 1_900_000_000, "indexer": "SomeTracker", "indexerId": 2,
                                     "downloadUrl": f"http://127.0.0.1:{PORT}/pr/dl/1?apikey=PRKEY", "publishDate": "2025-12-01T10:00:00Z"}])
+        if u.path == "/oidc/.well-known/openid-configuration":     # OpenID Connect provider
+            return self.reply({"issuer": BASE + "/oidc", "authorization_endpoint": BASE + "/oidc/auth",
+                               "token_endpoint": BASE + "/oidc/token", "userinfo_endpoint": BASE + "/oidc/userinfo"})
+        if u.path == "/oidc/token":
+            import base64 as b64
+            enc = lambda d: b64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+            idt = enc({"alg": "RS256"}) + "." + enc({"iss": BASE + "/oidc", "aud": "bookarr", "sub": "u-42", "nonce": OIDC["nonce"],
+                                                      "exp": time.time() + 300, "preferred_username": "sso-user"}) + ".sig"
+            return self.reply({"access_token": "AT", "id_token": idt, "token_type": "Bearer"})
+        if u.path == "/oidc/userinfo":
+            return self.reply({"sub": "u-42", "preferred_username": "sso-user", "email": "sso@example.com", "groups": OIDC["groups"]})
         if u.path == "/gr/review/list_rss/123":                    # Goodreads shelf
             return self.reply(b"""<?xml version="1.0"?><rss><channel>
 <item><title>The Way of Kings (The Stormlight Archive, #1)</title><author_name>Brandon Sanderson</author_name><book_id>7235533</book_id></item>
@@ -162,7 +174,7 @@ results = []
 
 
 def check(name, ok, detail=""):
-    results.append(ok)
+    results.append(bool(ok))
     print(("PASS " if ok else "FAIL ") + name + (f"  ({detail})" if detail else ""))
 
 
@@ -465,6 +477,105 @@ server.rss_sync(force=True)
 r5 = row(rid5)
 check("RSS sync read the feed", RESULTS.count("<rss>") > before)
 check("RSS sync grabbed the waiting book", r5["status"] == "ready" and "RSS sync" in r5["detail"], r5["detail"])
+
+# 11: Prowlarr app sync (Readarr compatible API) and single sign-on
+api_srv = _TS(("127.0.0.1", 0), server.Handler)
+threading.Thread(target=api_srv.serve_forever, daemon=True).start()
+API = f"http://127.0.0.1:{api_srv.server_address[1]}"
+
+
+def call2(method, path, body=None, headers=None):
+    req = _ur.Request(API + path, data=json.dumps(body).encode() if body is not None else None, method=method,
+                      headers={"X-Api-Key": "k", "Content-Type": "application/json", **(headers or {})})
+    try:
+        with _ur.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+code, d = call2("GET", "/api/v1/system/status")
+check("Prowlarr: status", code == 200 and d.get("version"))
+code, d = call2("GET", "/api/v1/indexer/schema")
+tz = next((x for x in d if x["implementation"] == "Torznab"), {})
+check("Prowlarr: schema has Newznab and Torznab with sync fields", {x["implementation"] for x in d} == {"Newznab", "Torznab"}
+      and {"baseUrl", "apiPath", "apiKey", "categories", "minimumSeeders", "seedCriteria.seedRatio"} <= {f["name"] for f in tz["fields"]})
+push = {"name": "TrackerX (Prowlarr)", "implementation": "Torznab", "enableRss": True, "enableAutomaticSearch": True, "priority": 20,
+        "fields": [{"name": "baseUrl", "value": "http://prowlarr:9696/7/"}, {"name": "apiPath", "value": "/api"},
+                   {"name": "apiKey", "value": "PROWKEY"}, {"name": "categories", "value": [3030, 7020]},
+                   {"name": "minimumSeeders", "value": 2}, {"name": "seedCriteria.seedRatio", "value": None}]}
+check("Prowlarr: test", call2("POST", "/api/v1/indexer/test", push)[0] == 200)
+code, d = call2("POST", "/api/v1/indexer", push)
+pid = d.get("id")
+check("Prowlarr: create", code == 201 and pid, (code, d))
+ours = next((i for i in config.get("indexers") if i.get("prowlarr_id") == pid), {})
+check("Prowlarr: indexer added as Torznab with categories split", ours.get("implementation") == "torznab" and ours.get("cat_audiobook") == "3030"
+      and ours.get("cat_ebook") == "7020" and ours.get("api_key") == "PROWKEY" and ours.get("min_seeders") == 2, ours)
+code, d = call2("GET", "/api/v1/indexer")
+check("Prowlarr: list echoes fields with the key hidden", code == 200 and len(d) == 1 and
+      {f["name"]: f["value"] for f in d[0]["fields"]}.get("apiKey") == "********" and
+      {f["name"]: f["value"] for f in d[0]["fields"]}.get("baseUrl") == "http://prowlarr:9696/7/")
+push2 = dict(push, priority=10, fields=[dict(f, value="********") if f["name"] == "apiKey" else f for f in push["fields"]])
+code, d = call2("PUT", f"/api/v1/indexer/{pid}", push2)
+ours = next((i for i in config.get("indexers") if i.get("prowlarr_id") == pid), {})
+check("Prowlarr: update keeps the saved key", code == 202 and ours.get("priority") == 10 and ours.get("api_key") == "PROWKEY", (code, ours.get("priority")))
+saved = server.clean_settings({"indexers": config.public()["indexers"]})
+check("editing in Settings keeps Prowlarr's link", any(i.get("prowlarr_id") == pid for i in saved["indexers"]))
+code, _ = call2("GET", "/api/v1/indexer", headers={"X-Api-Key": "wrong"})
+check("Prowlarr: wrong API key refused", code == 401)
+check("Prowlarr: delete", call2("DELETE", f"/api/v1/indexer/{pid}")[0] == 200 and not any(i.get("prowlarr_id") for i in config.get("indexers")))
+check("PUT outside the Prowlarr API refused", call2("PUT", "/api/settings", {})[0] == 404)
+# single sign-on
+import oidc  # noqa: E402
+config.update({"general": {"app_url": API}, "oidc": {"enabled": True, "name": "MockID", "issuer": BASE + "/oidc", "client_id": "bookarr",
+                                                       "client_secret": "s3cret", "admin_group": "bookarr-admins", "auto_create": True}})
+check("SSO test finds the provider", "Found" in oidc.test({"issuer": BASE + "/oidc"}))
+code, d = call2("GET", "/api/auth/methods")
+check("login page offers SSO", d.get("oidc") == "MockID")
+
+
+class NoRedirect(_ur.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+opener = _ur.build_opener(NoRedirect)
+try:
+    opener.open(API + "/api/auth/oidc/start"); start = None
+except urllib.error.HTTPError as e:
+    start = e
+loc = start.headers["Location"]; ck = start.headers["Set-Cookie"].split(";")[0]
+qd = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(loc).query))
+check("SSO start redirects to the provider with PKCE", loc.startswith(BASE + "/oidc/auth") and qd.get("code_challenge_method") == "S256" and ck.startswith("bk_oidc="))
+OIDC["nonce"] = qd["nonce"]
+try:
+    opener.open(_ur.Request(API + f"/api/auth/oidc/callback?state={qd['state']}&code=abc", headers={"Cookie": ck}))
+except urllib.error.HTTPError as e:
+    cb = e
+sess = (cb.headers.get("Set-Cookie") or "").split(";")[0]
+check("SSO callback signs you in", cb.code == 302 and cb.headers["Location"] == "/" and sess.startswith("bk_session="), cb.headers.get("Location"))
+with _ur.urlopen(_ur.Request(API + "/api/me", headers={"Cookie": sess})) as r:
+    me = json.loads(r.read())
+check("SSO user created as admin from the group", me.get("username") == "sso-user" and me.get("admin") == 1, me)
+try:
+    opener.open(_ur.Request(API + f"/api/auth/oidc/callback?state=forged&code=abc", headers={"Cookie": "bk_oidc=forged"}))
+except urllib.error.HTTPError as e:
+    bad = e
+check("SSO refuses a sign in it didn't start", "sso_error" in bad.headers.get("Location", ""))
+config.update({"oidc": {"allowed_group": "readers"}})
+OIDC["groups"] = ["others"]
+try:
+    opener.open(API + "/api/auth/oidc/start")
+except urllib.error.HTTPError as e:
+    st2 = e
+q2 = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(st2.headers["Location"]).query)); OIDC["nonce"] = q2["nonce"]
+try:
+    opener.open(_ur.Request(API + f"/api/auth/oidc/callback?state={q2['state']}&code=abc", headers={"Cookie": st2.headers["Set-Cookie"].split(";")[0]}))
+except urllib.error.HTTPError as e:
+    cb2 = e
+check("SSO allowed-group rule enforced", "isn%27t%20in%20the%20group" in cb2.headers.get("Location", "") or "group" in urllib.parse.unquote(cb2.headers.get("Location", "")))
+check("client secret masked", config.public()["oidc"]["client_secret"] == config.MASK)
+api_srv.shutdown()
 
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

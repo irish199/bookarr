@@ -48,6 +48,18 @@ DEFAULTS = {
         "machine_id": "",
         "client_id": "",
     },
+    "oidc": {                             # single sign-on (OpenID Connect), optional
+        "enabled": False,
+        "name": "SSO",                    # button label, e.g. Authentik
+        "issuer": "",                     # e.g. https://auth.example.com/application/o/bookarr/
+        "client_id": "",
+        "client_secret": "",
+        "scopes": "openid profile email groups",
+        "username_claim": "preferred_username",
+        "allowed_group": "",              # only members of this group may sign in (empty = anyone the provider lets through)
+        "admin_group": "",                # members of this group are Bookarr admins
+        "auto_create": True,              # make a Bookarr account on first sign in
+    },
     "media": {
         "library_audiobook": "/data/audiobooks",   # folders as Bookarr sees them
         "library_ebook": "/data/ebooks",
@@ -102,7 +114,7 @@ DEFAULTS = {
     },
 }
 
-SECRETS = {"audiobookshelf.token", "api_key"}
+SECRETS = {"audiobookshelf.token", "api_key", "oidc.client_secret"}
 LIST_SECRETS = {"session", "api_key", "password", "token", "webhook_url", "app_token", "user_key", "bot_token", "client_secret"}
 LISTS = ("indexers", "download_clients", "notifications", "import_lists")      # Sonarr style lists with secret fields
 MASK = "••••••••"

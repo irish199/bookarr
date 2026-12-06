@@ -11,6 +11,7 @@ import sqlite3
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,11 +19,13 @@ from urllib.parse import parse_qs, urlparse
 
 import catalog
 import clients
+import compat
 import config
 import core
 import indexers
 import lists
 import notify
+import oidc
 import system
 
 system.apply_staged_restore()        # a restore uploaded before the last restart is swapped in before anything opens
@@ -1117,6 +1120,8 @@ EDITABLE = {
     "profile": {"allowed_audio": _list, "allowed_ebook": _list, "min_kbps": _int, "max_kbps": _int, "must_contain": _list,
                 "must_not_contain": _list, "preferred_words": _list, "preferred_narrators": _list},
     "plex": {"enabled": _bool, "url": _url},
+    "oidc": {"enabled": _bool, "name": _str, "issuer": _url, "client_id": _str, "client_secret": str, "scopes": _str,
+             "username_claim": _str, "allowed_group": _str, "admin_group": _str, "auto_create": _bool},
     "media": {"library_audiobook": _str, "library_ebook": _str, "link_mode": _str, "path_mappings": _maps,
               "recycle_bin": _str, "recycle_days": lambda v: max(0, _int(v)), "ebook_copy_folder": _str,
               "folder_series": _str, "folder_standalone": _str, "file_multi": _str, "file_single": _str},
@@ -1153,6 +1158,9 @@ def clean_item(listname, item, saved=None):
             v = _url(v) if k == "url" else _str(v)
         out[k] = v
     out["name"] = out.get("name") or mod.IMPLEMENTATIONS[impl]["label"]
+    for k, v in (saved or {}).items():
+        if k.startswith("prowlarr_"):            # bookkeeping for Prowlarr app sync: keep it when the item is edited here
+            out[k] = v
     if out.get("url") and not re.match(r"https?://", out["url"]):
         raise ValueError(f"{out['name']}: URL must start with http:// or https://")
     if impl == "myanonamouse" and not out.get("session"):
@@ -1197,6 +1205,8 @@ def test_service(name, body):
             listname = name + "s"
             cfg = clean_item(listname, body.get("item") or {})
             return {"ok": True, "message": LISTS[listname].get(cfg).test()}
+        if name == "oidc":
+            return {"ok": True, "message": oidc.test({"issuer": pick(body, "oidc.issuer")})}
         if name == "plex":
             mid = plexauth.identity(pick(body, "plex.url"))
             return {"ok": True, "message": f"Found Plex server {mid[:8]}…"}
@@ -1367,19 +1377,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({"status": "ok", "version": VERSION, "setup_complete": bool(config.get("setup_complete"))})
         if method == "GET" and (p.startswith("/static/") or p in ("/sw.js", "/manifest.webmanifest", "/favicon.ico")):
             return self.static(p)
-        if method == "POST":
+        if method in ("POST", "PUT"):
             if not (self.headers.get("Content-Type") or "").startswith("application/json"):
                 return self.send({"error": "expected JSON"}, 415)
             origin = self.headers.get("Origin")
             if origin and urlparse(origin).netloc != (self.headers.get("X-Forwarded-Host") or self.headers.get("Host")):
                 return self.send({"error": "cross-site request refused"}, 403)
         try:
-            body = self.body() if method == "POST" else {}
+            body = self.body() if method in ("POST", "PUT") else {}
         except (ValueError, UnicodeDecodeError) as e:
             return self.send({"error": "request too large" if "large" in str(e) else "invalid JSON"},
                              413 if "large" in str(e) else 400)
         if not isinstance(body, dict):
             return self.send({"error": "invalid JSON"}, 400)
+        if method in ("PUT", "DELETE") and not p.startswith("/api/v1/"):
+            return self.send({"error": "not found"}, 404)
         if p.startswith("/api/setup/"):
             return self.first_run(method, p, body)
         if p.startswith("/api/auth/"):
@@ -1391,8 +1403,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({"error": "sign in"}, 401)
         admin = bool(user["admin"])
         manage = can(user, "manage")
-        ensure_library()
         parts = p.strip("/").split("/")
+        if p.startswith("/api/v1/"):                       # Prowlarr app sync (Readarr compatible)
+            if not admin:
+                return self.send({"message": "Unauthorized"}, 401)
+            code, out = compat.handle(method, parts, body, indexers.new_id)
+            if method != "GET" and code < 300:
+                log(f"Prowlarr: {method} {'/'.join(parts[2:])}")
+            return self.send(out, code)
+        ensure_library()
 
         if method == "GET":
             if p.startswith(("/img/", "/api/book/", "/api/series/")) and len(parts) >= 3:
@@ -1476,6 +1495,8 @@ class Handler(BaseHTTPRequestHandler):
                                   "update": state["update"], "last_update_check": state["last_update_check"],
                                   "started": state["started"], "library_built": lib["built"],
                                   "api_key_hint": (config.get("api_key") or "")[:4] + "…"})
+            if p == "/api/system/apikey" and admin and not self.external():
+                return self.send({"api_key": config.get("api_key")})
             if p.startswith("/api/system/backup/") and admin:
                 try:
                     f = system.backup_path(p.rsplit("/", 1)[1])
@@ -1813,7 +1834,41 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({"error": "too many sign in attempts, try again later"}, 429)
         if p == "/api/auth/methods":
             return self.send({"local": True, "plex": bool(config.get("plex.enabled") and config.get("plex.url")),
+                              "oidc": (config.get("oidc.name") or "SSO") if oidc.enabled() else "",
                               "setup": not config.get("setup_complete"), "version": VERSION})
+        if p == "/api/auth/oidc/start" and oidc.enabled():
+            try:
+                state_, url = oidc.start(self.base_url())
+            except Exception as e:
+                return self.redirect("/?sso_error=" + urllib.parse.quote(f"Couldn't reach the sign in provider: {e}"[:200]))
+            secure = "; Secure" if self.https() else ""
+            return self.redirect(url, {"Set-Cookie": f"bk_oidc={state_}; Path=/api/auth/oidc/; HttpOnly; SameSite=Lax; Max-Age=600{secure}"})
+        if p == "/api/auth/oidc/callback" and oidc.enabled():
+            cookie = next((v for k, _, v in (c.strip().partition("=") for c in (self.headers.get("Cookie") or "").split(";")) if k == "bk_oidc"), "")
+            try:
+                if qs.get("error"):
+                    raise PermissionError(qs.get("error_description") or qs["error"])
+                who = oidc.finish(qs.get("state", ""), cookie, qs.get("code", ""))
+            except PermissionError as e:
+                return self.redirect("/?sso_error=" + urllib.parse.quote(str(e)[:200]))
+            rows = q("SELECT * FROM users WHERE plex_id=?", "oidc:" + who["sub"])
+            if rows:
+                q("UPDATE users SET username=?, admin=max(admin, ?) WHERE id=?", who["username"], int(who["admin"]), rows[0]["id"])
+                uid = rows[0]["id"]
+            elif config.get("oidc.auto_create", True):
+                perms, ql, qd = new_user_defaults()
+                if who["admin"]:
+                    perms = json.dumps(list(PERMS))
+                name = who["username"]
+                if q("SELECT id FROM users WHERE lower(username)=lower(?)", name):
+                    name = f"{name} (sso)"
+                q("INSERT INTO users (plex_id, username, admin, auto_approve, created, perms, quota_limit, quota_days, notify) VALUES (?,?,?,?,?,?,?,?,?)",
+                  "oidc:" + who["sub"], name, int(who["admin"]), int(who["admin"]), time.time(), perms, ql, qd,
+                  json.dumps({"email": who["email"]} if who["email"] else {}))
+                uid = q("SELECT id FROM users WHERE plex_id=?", "oidc:" + who["sub"])[0]["id"]
+            else:
+                return self.redirect("/?sso_error=" + urllib.parse.quote("You don't have a Bookarr account yet. Ask the admin to add you."))
+            return self.redirect("/", self.start_session(uid, who["username"]))
         if p == "/api/auth/login" and method == "POST":
             name, pw = _str(body.get("username"))[:100], str(body.get("password") or "")[:200]
             key = name.lower()
@@ -1884,6 +1939,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._safe("POST")
+
+    def do_PUT(self):
+        self._safe("PUT")
+
+    def do_DELETE(self):
+        self._safe("DELETE")
+
+    def base_url(self):
+        host = re.sub(r"[^A-Za-z0-9.:-]", "", self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or f"localhost:{PORT}")
+        return f"{'https' if self.https() else 'http'}://{host}"
+
+    def redirect(self, url, headers=None):
+        self.send_response(302)
+        self.send_header("Location", url)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
 
     def _safe(self, method):
         try:
