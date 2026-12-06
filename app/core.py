@@ -612,6 +612,12 @@ def import_files(kind, req, content_path, host="", replace=False, only=None, map
         if not books:
             raise RuntimeError("no ebook file in the download")
         _link(books[0], dest / (_fill(config.get("media.file_single"), **tok).replace("/", " ") + books[0].suffix.lower()))
+        extra = config.get("media.ebook_copy_folder")
+        if extra:                                     # e.g. Calibre-Web's or Kavita's folder, as Bookarr sees it
+            out = Path(extra) / rel
+            if out.resolve().is_relative_to(Path(extra).resolve()):
+                for b in books:
+                    _link(b, out / (_fill(config.get("media.file_single"), **tok).replace("/", " ") + b.suffix.lower()))
     covers = [p for p in files if p.suffix.lower() in (".jpg", ".jpeg", ".png")]
     if covers:
         best = max(covers, key=lambda p: p.stat().st_size)

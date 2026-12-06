@@ -87,6 +87,10 @@ class Mock(BaseHTTPRequestHandler):
                 return self.reply([{"title": "The Way of Kings - Brandon Sanderson [m4b]", "guid": "pg1", "protocol": "torrent",
                                     "seeders": 12, "size": 1_900_000_000, "indexer": "SomeTracker", "indexerId": 2,
                                     "downloadUrl": f"http://127.0.0.1:{PORT}/pr/dl/1?apikey=PRKEY", "publishDate": "2025-12-01T10:00:00Z"}])
+        if u.path == "/gr/review/list_rss/123":                    # Goodreads shelf
+            return self.reply(b"""<?xml version="1.0"?><rss><channel>
+<item><title>The Way of Kings (The Stormlight Archive, #1)</title><author_name>Brandon Sanderson</author_name><book_id>7235533</book_id></item>
+<item><title>Some Unknown Book</title><author_name>Nobody</author_name><book_id>1</book_id></item></channel></rss>""", "text/xml")
         if u.path == "/sab/api":                                   # SABnzbd
             if qs.get("apikey") != "SABKEY":
                 return self.reply({"status": False, "error": "API Key Incorrect"})
@@ -391,6 +395,61 @@ code, d = call(f"/api/issues/{iss['id']}/resolve", {"action": "redownload"})
 r4 = server.q("SELECT * FROM requests WHERE asin='B003P2WO5E' AND kind='audiobook' AND status NOT IN ('cancelled','declined') ORDER BY id DESC")[0]
 check("re-download sets the request searching with replace", code == 200 and r4["status"] == "searching" and r4["replace"] == 1, (code, r4["status"], r4["replace"]))
 check("issue marked resolved", call("/api/issues")[1]["issues"][0]["status"] == "resolved")
+api_srv.shutdown()
+
+# 9: import lists, calendar + iCal, Send to Kindle errors, extra ebook folder
+import lists as L  # noqa: E402
+api_srv = _TS(("127.0.0.1", 0), server.Handler)
+threading.Thread(target=api_srv.serve_forever, daemon=True).start()
+API = f"http://127.0.0.1:{api_srv.server_address[1]}"
+server.q("UPDATE requests SET status='cancelled'")
+catalog.search = lambda q: [dict(FAKE_BOOK, authors=["Brandon Sanderson"])] if "Kings" in q else []
+L.IMPLEMENTATIONS["goodreads"]  # exists
+orig_items = L.ImportList.items
+def fake_items(self):
+    if self.cfg["implementation"] == "goodreads":
+        return self._rss(BASE + "/gr/review/list_rss/123", author_tag="author_name")
+    return orig_items(self)
+L.ImportList.items = fake_items
+config.update({"import_lists": [{"id": "l1", "implementation": "goodreads", "name": "Shelf", "enabled": True, "kinds": "audiobook",
+                                 "interval_hours": 6, "user_id": "123", "shelf": "to-read"}]})
+check("list test reads the shelf", "2 books" in L.get(config.get("import_lists")[0]).test())
+server.sync_lists(force_id="l1")
+got = server.q("SELECT * FROM requests WHERE requested_by='List: Shelf'")
+check("list requested the matching book", len(got) == 1 and got[0]["title"] == "The Way of Kings", [g["title"] for g in got])
+check("list request skips approval", got and got[0]["status"] in ("searching", "upcoming"), got and got[0]["status"])
+items = {r["title"]: r["status"] for r in server.q("SELECT * FROM list_items")}
+check("unmatched list book remembered as no match", items.get("Some Unknown Book") == "no match", items)
+server.q("UPDATE requests SET status='cancelled' WHERE requested_by='List: Shelf'")
+server.sync_lists(force_id="l1")
+check("cancelled list book isn't requested again", len(server.q("SELECT * FROM requests WHERE requested_by='List: Shelf' AND status!='cancelled'")) == 0)
+# calendar from a monitored series
+catalog.series = lambda key: {"asin": key, "title": "Stormlight", "books": [dict(FAKE_BOOK, asin="B0FUTURE01", title="Wind, and Truth; Part 2",
+                                                                                    release=(datetime.date.today() + datetime.timedelta(days=30)).isoformat())]}
+import datetime  # noqa: E402
+server.q("INSERT INTO monitors (type, key, name, kinds, user_id, created, last_check) VALUES ('series','B0SERIES01','Stormlight','[\"audiobook\"]',0,?,?)", time.time(), time.time())
+server.state.pop("calendar", None)
+code, d = call("/api/calendar")
+check("calendar shows the monitored release", code == 200 and any(b["asin"] == "B0FUTURE01" for b in d["items"]), d)
+server.q("INSERT OR IGNORE INTO users (id, plex_id, username, admin, created) VALUES (0, 'api', 'api', 1, ?)", time.time())
+code, d = call("/api/me/ical", {})
+tok = d.get("token", "")
+with _ur.urlopen(API + "/calendar.ics?token=" + tok) as r:
+    ics = r.read().decode()
+check("iCal feed works with the token", "BEGIN:VEVENT" in ics and "SUMMARY:Wind\\, and Truth\\; Part 2" in ics, ics[:300])
+try:
+    _ur.urlopen(API + "/calendar.ics?token=wrongwrongwrongwrong"); check("iCal refuses a bad token", False)
+except urllib.error.HTTPError as e:
+    check("iCal refuses a bad token", e.code == 404)
+code, d = call("/api/kindle", {"asin": "B003P2WO5E"})
+check("Send to Kindle explains what's missing", code == 400 and "Kindle email" in d.get("error", ""), d)
+# extra ebook folder
+extra = TMP / "calibre"
+config.update({"media": {"ebook_copy_folder": str(extra)}})
+job = DL / "eb" / "job"; job.mkdir(parents=True)
+(job / "The Way of Kings.epub").write_bytes(b"EPUB")
+core.import_files("ebook", dict(FAKE_BOOK, kind="ebook"), str(job), mapped=True)
+check("ebook also placed in the extra folder", any(extra.rglob("*.epub")))
 api_srv.shutdown()
 
 print(f"\n{sum(results)}/{len(results)} passed")

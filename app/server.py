@@ -21,6 +21,7 @@ import clients
 import config
 import core
 import indexers
+import lists
 import notify
 import system
 
@@ -65,6 +66,8 @@ CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, reques
     kind TEXT, event TEXT, detail TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS blocklist (tid INTEGER PRIMARY KEY, title TEXT, reason TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS release_blocklist (key TEXT PRIMARY KEY, title TEXT, indexer TEXT, reason TEXT, at REAL);
+CREATE TABLE IF NOT EXISTS list_items (list_id TEXT, key TEXT, title TEXT, author TEXT, asin TEXT, status TEXT, at REAL,
+    PRIMARY KEY (list_id, key));
 CREATE TABLE IF NOT EXISTS issues (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER, asin TEXT, kind TEXT, title TEXT,
     author TEXT, cover TEXT, type TEXT, message TEXT, user_id INTEGER, username TEXT, status TEXT DEFAULT 'open',
     resolution TEXT, resolved_by TEXT, created REAL, updated REAL);
@@ -485,7 +488,8 @@ def add_request(book, kind, user, by_monitor=False, force=False, manual=False):
         status, detail = "searching", "Looking on MyAnonamouse"
     now = time.time()
     if by_monitor:
-        who = f"Monitor ({user['username']})" if user else "Monitor"
+        name = (user or {}).get("username") or ""
+        who = name if name.startswith("List:") else (f"Monitor ({name})" if name else "Monitor")
     else:
         who = (user or {}).get("username", "")
     q("""INSERT INTO requests (kind, asin, region, title, subtitle, author, narrator, series, series_seq, series_asin,
@@ -724,6 +728,23 @@ def step_progress(r):
     hist(r, "imported", rel)
     log(f"#{r['id']} {r['title']}: imported -> {rel}")
     lib["refresh_due"] = True
+    state.pop("calendar", None)
+    auto_kindle(r)
+
+
+def auto_kindle(r):
+    """Ebook requests go straight to the requester's Kindle if they asked for that."""
+    if r["kind"] != "ebook" or not r.get("user_id"):
+        return
+    u = q("SELECT * FROM users WHERE id=?", r["user_id"])
+    if u and json.loads(u[0].get("notify") or "{}").get("kindle_auto"):
+        def go():
+            time.sleep(90)                                   # let Audiobookshelf finish scanning the new folder
+            try:
+                send_to_kindle(u[0], r["asin"])
+            except Exception as e:
+                log(f"auto Send to Kindle for {u[0]['username']}: {e}")
+        threading.Thread(target=go, daemon=True).start()
 
 
 def run_monitors(force_id=None):
@@ -792,9 +813,137 @@ def system_tasks(now):
                 notify.system_event("on_health", f"Bookarr: {h['source']}", h["message"], once_key="health:" + h["message"][:80])
 
 
+def sync_lists(force_id=None):
+    """Request new books from import lists. Each list item is remembered, so removing a request doesn't bring it back."""
+    for cfg in lists.configured():
+        if force_id and cfg["id"] != force_id:
+            continue
+        due = state.setdefault("list_checked", {}).get(cfg["id"], 0) + float(cfg.get("interval_hours") or 6) * 3600
+        if not force_id and time.time() < due:
+            continue
+        state["list_checked"][cfg["id"]] = time.time()
+        try:
+            items = lists.get(cfg).items()
+        except Exception as e:
+            log(f"list {cfg.get('name')}: {e}")
+            state.setdefault("list_errors", {})[cfg["id"]] = (str(e)[:200], time.time())
+            continue
+        state.setdefault("list_errors", {}).pop(cfg["id"], None)
+        seen = {r["key"] for r in q("SELECT key FROM list_items WHERE list_id=?", cfg["id"])}
+        added = 0
+        for it in items[:300]:
+            if it["key"] in seen:
+                continue
+            book = lists.match(it, catalog.search)
+            status = "no match"
+            if book:
+                status = "already have it"
+                for kind in lists.kinds(cfg):
+                    if kind == "ebook" and not config.get("audiobookshelf.library_ebook"):
+                        continue
+                    rid = add_request(book, kind, {"id": None, "username": f"List: {cfg.get('name')}"}, by_monitor=True)
+                    if rid:
+                        added += 1
+                        status = "requested"
+            q("INSERT OR REPLACE INTO list_items VALUES (?,?,?,?,?,?,?)", cfg["id"], it["key"], it["title"], it["author"],
+              book["asin"] if book else None, status, time.time())
+        if added:
+            log(f"list {cfg.get('name')}: requested {added} new book(s)")
+
+
+def calendar(days_back=14, days_ahead=400):
+    """Releases from monitored series and authors, plus upcoming requests. Cached for an hour."""
+    c = state.get("calendar")
+    if c and time.time() - c["at"] < 3600:
+        return c["items"]
+    today = datetime.date.today()
+    lo, hi = (today - datetime.timedelta(days=days_back)).isoformat(), (today + datetime.timedelta(days=days_ahead)).isoformat()
+    found = {}
+
+    def add(b, why):
+        rel = b.get("release") or ""
+        if lo <= rel <= hi and b.get("asin") and b["asin"] not in found:
+            found[b["asin"]] = {k: b.get(k) for k in ("asin", "title", "author", "cover", "series", "series_seq", "release", "minutes")} | {"why": why}
+    for m in q("SELECT * FROM monitors"):
+        try:
+            books = catalog.series(m["key"])["books"] if m["type"] == "series" else catalog.author_books(m["name"])
+            for b in books:
+                add(b, f"Monitoring {m['name']}")
+        except Exception as e:
+            log(f"calendar: {m['name']}: {e}")
+    for r in q("SELECT * FROM requests WHERE release IS NOT NULL AND status NOT IN ('cancelled','declined')"):
+        add(dict(r), "Requested")
+    items = sorted(annotate(list(found.values())), key=lambda b: b["release"])
+    state["calendar"] = {"at": time.time(), "items": items}
+    return items
+
+
+def ical(items):
+    def esc_ics(t):
+        return str(t or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Bookarr//Calendar//EN", "X-WR-CALNAME:Bookarr", "CALSCALE:GREGORIAN"]
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    for b in items:
+        d = b["release"].replace("-", "")
+        end = (datetime.date.fromisoformat(b["release"]) + datetime.timedelta(days=1)).strftime("%Y%m%d")
+        desc = f"{b.get('author') or ''}" + (f" · {b['series']} #{b['series_seq']}" if b.get("series") else "")
+        lines += ["BEGIN:VEVENT", f"UID:{b['asin']}@bookarr", f"DTSTAMP:{stamp}", f"DTSTART;VALUE=DATE:{d}", f"DTEND;VALUE=DATE:{end}",
+                  f"SUMMARY:{esc_ics(b['title'])}", f"DESCRIPTION:{esc_ics(desc)}", "TRANSP:TRANSPARENT", "END:VEVENT"]
+    lines.append("END:VCALENDAR")
+    return ("\r\n".join(lines) + "\r\n").encode()
+
+
+def ebook_file(asin):
+    """The ebook file for a book in the library, as Bookarr sees it (for Send to Kindle)."""
+    b = catalog.book(asin)
+    it = abs_item("ebook", b) if b else None
+    if not it:
+        return None
+    lib_id = config.get("audiobookshelf.library_ebook")
+    full = core.abs_call("GET", f"/api/items/{it['id']}?expanded=1")
+    folders = core.abs_call("GET", f"/api/libraries/{lib_id}")["folders"] if lib_id else []
+    path = full.get("path") or ""
+    for f in folders:
+        root = f["fullPath"].rstrip("/")
+        if path == root or path.startswith(root + "/"):
+            local = Path(config.get("media.library_ebook")) / path[len(root):].lstrip("/")
+            prefs = [".epub", ".pdf", ".docx", ".txt"]              # what Kindle email accepts
+            files = sorted((p for p in ([local] if local.is_file() else local.glob("*")) if p.suffix.lower() in prefs),
+                           key=lambda p: prefs.index(p.suffix.lower()))
+            return files[0] if files else None
+    return None
+
+
+def send_to_kindle(user, asin):
+    from email.message import EmailMessage
+    to = json.loads(user.get("notify") or "{}").get("kindle")
+    conn = notify.email_connection()
+    if not to:
+        raise RuntimeError("add your Kindle email address under your avatar, Notifications")
+    if not conn:
+        raise RuntimeError("your admin hasn't set up an email connection (Settings, Connect)")
+    f = ebook_file(asin)
+    if not f:
+        raise RuntimeError("no EPUB or PDF of this book in the library (Kindle doesn't accept AZW3 or MOBI by email)")
+    if f.stat().st_size > 48 * 1024 * 1024:
+        raise RuntimeError("that file is over Amazon's 50 MB email limit")
+    m = EmailMessage()
+    m["Subject"], m["From"], m["To"] = f.stem, conn.get("sender") or conn.get("username"), to
+    m.set_content("Sent from Bookarr.")
+    m.add_attachment(f.read_bytes(), maintype="application", subtype="epub+zip" if f.suffix.lower() == ".epub" else "octet-stream",
+                     filename=f.name)
+    notify.send_email(conn, m)
+    log(f"sent {f.name} to {user['username']}'s Kindle")
+    return f.name
+
+
 def housekeeping():
     now = time.time()
     system_tasks(now)
+    try:
+        sync_lists()
+    except Exception as e:
+        log(f"lists: {e}")
     q("DELETE FROM sessions WHERE created<?", now - SESSION_DAYS * 86400)
     if (now - lib["built"] > DISCOVER_EVERY or lib.get("refresh_due")) and not lib["building"] and config.ready()["audiobookshelf"]:
         threading.Thread(target=build_library, daemon=True).start()
@@ -916,7 +1065,7 @@ EDITABLE = {
                 "must_not_contain": _list, "preferred_words": _list, "preferred_narrators": _list},
     "plex": {"enabled": _bool, "url": _url},
     "media": {"library_audiobook": _str, "library_ebook": _str, "link_mode": _str, "path_mappings": _maps,
-              "recycle_bin": _str, "recycle_days": lambda v: max(0, _int(v)),
+              "recycle_bin": _str, "recycle_days": lambda v: max(0, _int(v)), "ebook_copy_folder": _str,
               "folder_series": _str, "folder_standalone": _str, "file_multi": _str, "file_single": _str},
     "rules": {"auto_score": _float, "review_score": _float, "clear_match": _bool, "retry_hours": _float,
               "audio_formats": _list, "ebook_formats": _list, "language": _str, "unsat_margin": _int, "chapter_lookup": _bool,
@@ -927,7 +1076,7 @@ EDITABLE = {
 }
 
 
-LISTS = {"indexers": indexers, "download_clients": clients, "notifications": notify}
+LISTS = {"indexers": indexers, "download_clients": clients, "notifications": notify, "import_lists": lists}
 
 
 def clean_item(listname, item, saved=None):
@@ -991,7 +1140,7 @@ def test_service(name, body):
             return {"ok": True, "message": f"Connected. {len(libs['libraries'])} libraries found.",
                     "libraries": [{"id": l["id"], "name": l["name"], "mediaType": l["mediaType"],
                                    "folders": [f["fullPath"] for f in l["folders"]]} for l in libs["libraries"]]}
-        if name in ("indexer", "download_client", "notification"):
+        if name in ("indexer", "download_client", "notification", "import_list"):
             listname = name + "s"
             cfg = clean_item(listname, body.get("item") or {})
             return {"ok": True, "message": LISTS[listname].get(cfg).test()}
@@ -1155,6 +1304,12 @@ class Handler(BaseHTTPRequestHandler):
         qs = {k: v[0] for k, v in parse_qs(u.query).items()}
         if method == "GET" and p == "/":
             return self.send(PAGE.read_bytes(), ctype="text/html; charset=utf-8")
+        if method == "GET" and p == "/calendar.ics":
+            tok = qs.get("token") or ""
+            rows = q("SELECT id FROM users WHERE ical_token=?", tok_hash(tok)) if 16 <= len(tok) <= 64 else []
+            if not rows:
+                return self.send({"error": "unknown calendar link"}, 404)
+            return self.send(ical(calendar()), ctype="text/calendar; charset=utf-8", headers={"Cache-Control": "max-age=3600"})
         if method == "GET" and p in ("/health", "/api/health"):
             return self.send({"status": "ok", "version": VERSION, "setup_complete": bool(config.get("setup_complete"))})
         if method == "GET" and (p.startswith("/static/") or p in ("/sw.js", "/manifest.webmanifest", "/favicon.ico")):
@@ -1277,6 +1432,10 @@ class Handler(BaseHTTPRequestHandler):
                                  headers={"Content-Disposition": f'attachment; filename="{f.name}"', "Cache-Control": "no-store"})
             if p == "/api/me/notify":
                 return self.send(json.loads(user.get("notify") or "{}"))
+            if p == "/api/calendar":
+                return self.send({"items": calendar()})
+            if p == "/api/lists/items" and admin:
+                return self.send(q("SELECT * FROM list_items ORDER BY at DESC LIMIT 500"))
             if p == "/api/issues":
                 where = "" if manage else f"WHERE user_id={int(user['id'])}"
                 return self.send({"issues": q(f"SELECT * FROM issues {where} ORDER BY status='resolved', id DESC LIMIT 300"),
@@ -1518,6 +1677,24 @@ class Handler(BaseHTTPRequestHandler):
                 if "audiobookshelf" in changes or "general" in changes:
                     lib["refresh_due"] = True
                 return self.send({"ok": True, "ready": config.ready()})
+            if p == "/api/me/ical":
+                if not q("SELECT id FROM users WHERE id=?", user.get("id")):
+                    return self.send({"error": "sign in as a user to get a calendar link"}, 400)
+                tok = secrets.token_urlsafe(24)
+                q("UPDATE users SET ical_token=? WHERE id=?", tok_hash(tok), user["id"])
+                return self.send({"token": tok})
+            if p == "/api/kindle" :
+                asin = str(body.get("asin") or "")
+                if not ASIN_RE.match(asin):
+                    return self.send({"error": "bad book"}, 400)
+                try:
+                    return self.send({"ok": True, "file": send_to_kindle(user, asin)})
+                except Exception as e:
+                    return self.send({"error": str(e)}, 400)
+            if p == "/api/lists/sync" and admin:
+                state.setdefault("list_checked", {}).clear()
+                threading.Thread(target=sync_lists, daemon=True).start()
+                return self.send({"ok": True})
             if p == "/api/system/backup" and admin:
                 try:
                     name = system.create_backup(db, "manual")
@@ -1555,12 +1732,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({"health": state["health"]})
             if p == "/api/me/notify":
                 clean = {}
-                for k in notify.USER_FIELDS:
+                for k in list(notify.USER_FIELDS) + ["kindle"]:
                     v = _str(body.get(k))[:200]
-                    if k == "email" and v and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
-                        return self.send({"error": "that email address doesn't look right"}, 400)
+                    if k in ("email", "kindle") and v and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
+                        return self.send({"error": f"that {'Kindle ' if k == 'kindle' else ''}email address doesn't look right"}, 400)
                     if v:
                         clean[k] = v
+                if body.get("kindle_auto") and clean.get("kindle"):
+                    clean["kindle_auto"] = True
                 q("UPDATE users SET notify=? WHERE id=?", json.dumps(clean), user["id"])
                 return self.send({"ok": True})
             if p.startswith("/api/settings/test/") and admin:

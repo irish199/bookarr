@@ -136,6 +136,8 @@ pre{white-space:pre-wrap;font-size:12px;color:#d1d5db;max-height:420px;overflow:
 .login .box{background:#1f2937cc;border:1px solid #374151;border-radius:14px;padding:30px;width:min(380px,90vw);text-align:center}
 .plex{background:#e5a00d;color:#111;font-weight:600;width:100%;justify-content:center;height:42px}
 .tabbar{display:none}
+.calrow{display:flex;gap:12px;align-items:center;padding:10px 12px;border-radius:10px;background:#1f2937;box-shadow:0 0 0 1px #374151;margin-bottom:8px}
+.calrow.past{opacity:.6}.calrow img{width:56px;height:56px;border-radius:6px;object-fit:cover}.cald{width:44px;text-align:center}.cald b{display:block;font-size:22px}.cald span{font-size:12px;color:var(--muted)}
 table.rel td{vertical-align:top}table.rel tr.rej td{opacity:.55}textarea.f{width:100%;resize:vertical}
 .banner{display:block;margin:8px 32px 0;padding:10px 14px;border-radius:8px;font-size:14px}.banner.err{background:#7f1d1d;border:1px solid #b91c1c}.banner.upd{background:#312e81;border:1px solid #4f46e5}
 .hrow{display:flex;gap:10px;align-items:baseline;padding:9px 0;border-top:1px solid #374151;flex-wrap:wrap}.hrow:first-of-type{margin-top:8px}.hrow span:last-child{color:#d1d5db}
@@ -270,6 +272,7 @@ const SEC={
   ['path_mappings','Remote path mappings','maps','Rarely needed: only when a download client sees its folders under a different path than Bookarr does. Leave Host empty to apply to every client.'],
   ['recycle_bin','Recycle bin','text','Where a replaced copy goes when a book is re-downloaded. Empty: a .bookarr-recycle folder next to your audiobook folder.'],
   ['recycle_days','Empty recycle bin after (days)','number',''],
+  ['ebook_copy_folder','Also put ebooks in','text','Optional. A second folder for ebooks, e.g. the one Calibre-Web or Kavita watches (as Bookarr sees it). Hard linked, so no extra space.'],
   ['folder_series','Series folder','text','Tokens: {author} {series} {seq} {title} {year} {narrator}'],
   ['folder_standalone','Standalone folder','text',''],
   ['file_multi','Multi-file name','text','Adds {part} for each file.'],
@@ -402,6 +405,33 @@ async function pIssues(){
 async function resolveIssue(id, action){ const note=action==='resolve'?(prompt('Note for the reporter (optional)')??null):''; if(note===null) return;
   const d=await api(`/api/issues/${id}/resolve`,{action,note}); toast(d.error||(action==='redownload'?'Looking for a better copy':'Resolved')); route(true); }
 
+/* ---------- calendar ---------- */
+async function pCalendar(){
+  const d=await api('/api/calendar'); const today=new Date().toISOString().slice(0,10);
+  const months={}; for(const b of d.items){ const m=b.release.slice(0,7); (months[m]=months[m]||[]).push(b); }
+  $('#page').innerHTML=`<div class="filters"><div class="h1" style="margin:0">Calendar</div><button class="btn g" onclick="subscribeCal()">${I('clock','s')} Subscribe</button></div>
+   <div class="hint" style="margin-bottom:14px">Releases from the series and authors you monitor, and books you've requested that aren't out yet.</div>
+   ${Object.entries(months).map(([m,books])=>`<div class="sh">${new Date(m+'-01T00:00').toLocaleDateString(undefined,{month:'long',year:'numeric'})}</div>
+     ${books.map(b=>`<a class="calrow ${b.release<today?'past':''}" href="#/book/${esc(b.asin)}"><div class="cald"><b>${new Date(b.release+'T00:00').getDate()}</b><span>${new Date(b.release+'T00:00').toLocaleDateString(undefined,{weekday:'short'})}</span></div>
+       <img ${cov(b.cover,b.title,b.author)} loading="lazy"><div style="flex:1;min-width:0"><div style="font-weight:600">${esc(b.title)}</div>
+       <div class="hint">${esc(b.author||'')}${b.series?' · '+esc(b.series)+(b.series_seq?' #'+esc(b.series_seq):''):''}</div><div class="hint">${esc(b.why)}</div></div>
+       <div>${b.own_audiobook?'<span class="pill done">Available</span>':b.req_audiobook?`<span class="pill ${b.req_audiobook}">${statusWord(b.req_audiobook)}</span>`:''}</div></a>`).join('')}`).join('')
+     ||'<div class="empty">Nothing coming up. Monitor a series or author to fill your calendar.</div>'}`;
+}
+async function subscribeCal(){
+  if(!confirm('Make a private calendar link for your phone or computer? Making a new one stops the old link working.')) return;
+  const d=await api('/api/me/ical',{}); const url=`${location.origin}/calendar.ics?token=${d.token}`;
+  modal(`<div class="mh">Subscribe to your calendar<button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div>
+   <div class="hint">Add this address as a subscribed calendar (iPhone: Settings, Calendar, Accounts, Add Subscribed Calendar. Google Calendar: Other calendars, From URL). Keep it private: anyone with it can see your calendar.</div>
+   <input class="f" readonly value="${esc(url)}" onclick="this.select()" style="margin:10px 0"><div class="mf"><span></span><button class="btn" onclick="navigator.clipboard.writeText(${jsq(url)}).then(()=>toast('Copied'))">Copy</button></div>`);
+}
+async function sendKindle(asin){ toast('Sending…'); const d=await api('/api/kindle',{asin}); toast(d.error||`Sent ${d.file} to your Kindle`); }
+async function listItems(){
+  const rows=await api('/api/lists/items');
+  modal(`<div class="mh">Books seen on your lists<button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div>
+   <div style="max-height:60vh;overflow:auto"><table><tr><th>Book</th><th>Result</th><th>Checked</th></tr>${rows.map(r=>`<tr><td>${r.asin?`<a href="#/book/${esc(r.asin)}" onclick="closeModal()">${esc(r.title)}</a>`:esc(r.title)}<div class="hint">${esc(r.author||'')}</div></td><td>${esc(r.status)}</td><td>${new Date(r.at*1000).toLocaleDateString()}</td></tr>`).join('')||'<tr><td colspan="3" class="hint">Nothing yet.</td></tr>'}</table></div>`);
+}
+
 /* ---------- system: health, backups, updates ---------- */
 function fmtBytes(n){ return n>1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(0)+' KB'; }
 async function systemTab(){
@@ -450,17 +480,20 @@ async function restoreBackup(file){
 async function pProfile(){
   const n=await api('/api/me/notify');
   const F=[['email','Email address','For messages when the admin has set up email.'],['pushover_user','Pushover user key',''],['ntfy_topic','ntfy topic',''],
-           ['telegram_chat','Telegram chat id',''],['discord_id','Discord user id','So the Discord message mentions you.']];
+           ['telegram_chat','Telegram chat id',''],['discord_id','Discord user id','So the Discord message mentions you.'],
+           ['kindle','Kindle email address','For Send to Kindle. Add your Bookarr admin\'s email address to Approved Personal Document Email List on Amazon.']];
   $('#page').innerHTML=`<div class="h1">Notifications</div><div class="hint" style="margin-bottom:14px">Get told when your requests are approved, declined, available or failed. Fill in whichever you use; the ones your admin has turned on will be used.</div>
    <div class="card" style="padding:18px">${F.map(([k,l,h])=>`<div class="fld"><b>${l}</b><input class="f" id="nf-${k}" value="${esc(n[k]||'')}" autocomplete="off">${h?`<div class="hint">${h}</div>`:''}</div>`).join('')}
+   <label class="fld" style="display:flex;gap:10px"><input type="checkbox" id="nf-kindle_auto" ${n.kindle_auto?'checked':''}><span>Send my ebook requests to my Kindle as soon as they arrive</span></label>
    <button class="btn" onclick="saveProfile()">Save</button></div>`;
 }
-async function saveProfile(){ const b={}; for(const k of ['email','pushover_user','ntfy_topic','telegram_chat','discord_id']) b[k]=$('#nf-'+k).value.trim();
+async function saveProfile(){ const b={kindle_auto:$('#nf-kindle_auto').checked}; for(const k of ['email','pushover_user','ntfy_topic','telegram_chat','discord_id','kindle']) b[k]=$('#nf-'+k).value.trim();
   const d=await api('/api/me/notify',b); toast(d.error||'Saved'); }
 
 const LIST_META={indexers:{one:'Indexer',test:'indexer',groups:[['usenet','Usenet'],['torrent','Torrents'],['both','Usenet and torrents']]},
   download_clients:{one:'Download Client',test:'download_client',groups:[['usenet','Usenet'],['torrent','Torrents']]},
-  notifications:{one:'Connection',test:'notification',groups:[['','Notifications']]}};
+  notifications:{one:'Connection',test:'notification',groups:[['','Notifications']]},
+  import_lists:{one:'List',test:'import_list',groups:[['','Reading lists']]}};
 async function loadSchema(){ if(!SCHEMA) SCHEMA=await api(SETUP?'/api/setup/schema':'/api/schema'); return SCHEMA; }
 function protoTag(p){ return !p?'':p==='usenet'?'<span class="tag" style="background:#1e3a8a;border-color:#1d4ed8">Usenet</span>':p==='both'?'<span class="tag" style="background:#3b0764;border-color:#7e22ce">Usenet + Torrent</span>':'<span class="tag" style="background:#14532d;border-color:#15803d">Torrent</span>'; }
 function providerCards(listname, items){
@@ -478,7 +511,7 @@ function closeModal(){ $('#modal')?.remove(); }
 function pickImpl(listname){
   const sc=SCHEMA[listname], meta=LIST_META[listname];
   modal(`<div class="mh">Add ${meta.one}<button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div>
-   <div class="hint" style="margin-bottom:10px">${listname==='indexers'?'Bookarr works with any Newznab (Usenet) or Torznab (torrent) indexer, with Prowlarr, and with MyAnonamouse.':listname==='notifications'?'Where Bookarr sends messages. Add as many as you like, each with its own events.':'Pick the app that does your downloading. Add one for torrents, one for Usenet, or both.'}</div>
+   <div class="hint" style="margin-bottom:10px">${listname==='indexers'?'Bookarr works with any Newznab (Usenet) or Torznab (torrent) indexer, with Prowlarr, and with MyAnonamouse.':listname==='notifications'?'Where Bookarr sends messages. Add as many as you like, each with its own events.':listname==='import_lists'?'Books on these lists are matched to Audible and requested automatically.':'Pick the app that does your downloading. Add one for torrents, one for Usenet, or both.'}</div>
    ${meta.groups.map(([p,label])=>{ const impls=Object.entries(sc).filter(([,v])=>v.protocol===p); return impls.length?`<div class="sh" style="margin:14px 0 8px">${label}</div>
      <div class="pgrid">${impls.map(([k,v])=>`<div class="pcard" onclick="editItem('${listname}',-1,${jsq(k)})"><div class="pt" style="text-align:center">${esc(v.label)}</div>${v.info?`<div class="hint">${esc(v.info)}</div>`:''}</div>`).join('')}</div>`:''; }).join('')}`);
 }
@@ -586,7 +619,7 @@ async function setupNext(){
 
 /* ---------- shell ---------- */
 function shell(){
-  const nav=[['#/','discover','Discover'],['#/series','stack','Series'],['#/authors','person','Authors'],['#/requests','clock','Requests'],['#/issues','block','Issues']];
+  const nav=[['#/','discover','Discover'],['#/series','stack','Series'],['#/authors','person','Authors'],['#/calendar','clock','Calendar'],['#/requests','clock','Requests'],['#/issues','block','Issues']];
   if (canDo('manage')) nav.push(['#/activity','down','Activity'],['#/wanted','eye','Wanted'],['#/blocklist','block','Blocklist']);
   if (ME.admin) nav.push(['#/users','users','Users'],['#/settings','cog','Settings']);
   $('#root').innerHTML=`<aside class="side" id="side"><a class="brand" href="#/"><img src="/static/icon-192.png" style="width:46px;height:46px">bookarr</a>
@@ -661,6 +694,7 @@ function requestControl(b, abs){
   if (canDo('manage')) parts.push(`<button class="btn g" title="Search releases" onclick="interactive(${jsq(b.asin)})">${I('search','s')}</button>`);
   const owned=['audiobook','ebook'].filter(k=>b['own_'+k]);
   if (owned.length) parts.push(`<button class="btn g" title="Report a problem" onclick='reportProblem(${jsq(b.asin)},${esc(JSON.stringify(owned))})'>⚑</button>`);
+  if (b.own_ebook) parts.push(`<button class="btn g" title="Send to Kindle" onclick="sendKindle(${jsq(b.asin)})">${I('arrow','s')} Kindle</button>`);
   return parts.join('');
 }
 async function doRequest(asin, kinds){
@@ -864,8 +898,8 @@ async function savePerms(id){ await api('/api/users',{id,...readPerms('pe')}); t
 async function pSettings(tab){
   tab=tab||'general';
   const [s,c]=await Promise.all([api('/api/status'),api('/api/settings')]); const v=c.settings, m=s.mam||{}, k=s.keepalive||{};
-  const T=[['general','General'],['services','Services'],['indexers','Indexers'],['clients','Download Clients'],['connect','Connect'],['media','Media Management'],['rules','Rules'],['vip','VIP'],['system','System'],['logs','Logs']];
-  await loadSchema(); LISTS={indexers:v.indexers||[], download_clients:v.download_clients||[], notifications:v.notifications||[]};
+  const T=[['general','General'],['services','Services'],['indexers','Indexers'],['clients','Download Clients'],['lists','Lists'],['connect','Connect'],['media','Media Management'],['rules','Rules'],['vip','VIP'],['system','System'],['logs','Logs']];
+  await loadSchema(); LISTS={indexers:v.indexers||[], download_clients:v.download_clients||[], notifications:v.notifications||[], import_lists:v.import_lists||[]};
   const tabs=`<div class="tabs" style="overflow-x:auto">${T.map(t=>`<a href="#/settings/${t[0]}" class="${tab===t[0]?'on':''}" style="white-space:nowrap">${t[1]}</a>`).join('')}</div>`;
   let body='';
   if (tab==='general') body=secCard('general',v.general,'saveSec')+`<div class="card" style="padding:18px;margin-bottom:14px"><div style="font-size:17px;font-weight:600">Default permissions</div>
@@ -883,6 +917,8 @@ async function pSettings(tab){
      <div class="hint" style="margin:10px 0 18px">With several clients for one protocol, the enabled one with the lowest priority number is used. Torrents keep seeding after import; Usenet jobs are cleaned up when “Remove completed” is on. Remote path mappings are under Media Management.</div>`;
   else if (tab==='connect') body=`<div class="sh" style="display:flex;justify-content:space-between;align-items:center">Connections <button class="btn g sm" onclick="testAll('notifications')">Test all</button></div>
      ${providerCards('notifications', LISTS.notifications)}<div class="hint" style="margin:10px 0">Users can add their own email, Pushover, ntfy, Telegram or Discord details under their avatar, Notifications, to hear about their own requests (turn on “Also tell the requester” on a connection).</div>`;
+  else if (tab==='lists') body=`<div class="sh" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">Lists <span style="display:flex;gap:8px"><button class="btn g sm" onclick="listItems()">History</button><button class="btn g sm" onclick="api('/api/lists/sync',{}).then(()=>toast('Checking your lists now'))">${I('refresh','s')} Sync now</button><button class="btn g sm" onclick="testAll('import_lists')">Test all</button></span></div>
+     ${providerCards('import_lists', LISTS.import_lists)}<div class="hint" style="margin:10px 0">Books are requested as “List: name” and skip approval. A book is only ever requested once from a list, so cancelling it won't bring it back.</div>`;
   else if (tab==='system' || tab==='about') body=await systemTab();
   else if (tab==='media') body=secCard('media',v.media,'saveSec');
   else if (tab==='rules') body=secCard('rules',v.rules,'saveSec')+secCard('profile',v.profile,'saveSec');
@@ -920,7 +956,7 @@ async function route(refresh){
   if (refresh!==true) setBackdrop(null);
   try{
     const pages={'':pDiscover,search:pSearch,book:pBook,series:a?pSeries:pSeriesList,authors:pAuthors,author:pAuthor,requests:pRequests,
-      activity:pActivity,wanted:pWanted,blocklist:pBlocklist,users:pUsers,settings:pSettings,profile:pProfile,issues:pIssues};
+      activity:pActivity,wanted:pWanted,blocklist:pBlocklist,users:pUsers,settings:pSettings,profile:pProfile,issues:pIssues,calendar:pCalendar};
     await (pages[p]||pDiscover)(a);
   }catch(e){ if(ME) $('#page').innerHTML=`<div class="empty">${esc(e.message)}</div>`; }
   if (refresh!==true) window.scrollTo(0,0);
