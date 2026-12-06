@@ -136,6 +136,7 @@ pre{white-space:pre-wrap;font-size:12px;color:#d1d5db;max-height:420px;overflow:
 .login .box{background:#1f2937cc;border:1px solid #374151;border-radius:14px;padding:30px;width:min(380px,90vw);text-align:center}
 .plex{background:#e5a00d;color:#111;font-weight:600;width:100%;justify-content:center;height:42px}
 .tabbar{display:none}
+table.rel td{vertical-align:top}table.rel tr.rej td{opacity:.55}textarea.f{width:100%;resize:vertical}
 .banner{display:block;margin:8px 32px 0;padding:10px 14px;border-radius:8px;font-size:14px}.banner.err{background:#7f1d1d;border:1px solid #b91c1c}.banner.upd{background:#312e81;border:1px solid #4f46e5}
 .hrow{display:flex;gap:10px;align-items:baseline;padding:9px 0;border-top:1px solid #374151;flex-wrap:wrap}.hrow:first-of-type{margin-top:8px}.hrow span:last-child{color:#d1d5db}
 .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
@@ -267,6 +268,8 @@ const SEC={
   ['library_ebook','Ebook folder','text',''],
   ['link_mode','Import using','select:hardlink,copy','Hard links use no extra space and keep seeding; they need downloads and library on the same filesystem. Falls back to copy.'],
   ['path_mappings','Remote path mappings','maps','Rarely needed: only when a download client sees its folders under a different path than Bookarr does. Leave Host empty to apply to every client.'],
+  ['recycle_bin','Recycle bin','text','Where a replaced copy goes when a book is re-downloaded. Empty: a .bookarr-recycle folder next to your audiobook folder.'],
+  ['recycle_days','Empty recycle bin after (days)','number',''],
   ['folder_series','Series folder','text','Tokens: {author} {series} {seq} {title} {year} {narrator}'],
   ['folder_standalone','Standalone folder','text',''],
   ['file_multi','Multi-file name','text','Adds {part} for each file.'],
@@ -281,6 +284,15 @@ const SEC={
   ['unsat_margin','Unsatisfied headroom','number','Stop grabbing when this close to your MAM unsatisfied limit.'],
   ['chapter_lookup','Borrow chapters','bool','Add Audible chapter markers when a file has none and the running time matches.'],
   ['protocol','Preferred protocol','select:torrent,usenet,best','torrent: use a torrent when there is a good match, Usenet otherwise. usenet: the reverse. best: whichever release scores highest. (MyAnonamouse grabs earn bonus points.)']]},
+ profile:{t:'Quality profile',d:'Hard rules a release must pass, and preferences that raise its score. Leave a box empty for no rule.',f:[
+  ['allowed_audio','Allowed audio formats','list','e.g. m4b, mp3. Empty allows any.'],
+  ['allowed_ebook','Allowed ebook formats','list','e.g. epub. Empty allows any.'],
+  ['min_kbps','Minimum bitrate (kbps)','number','Worked out from size and Audible running time. 0 for no minimum. 64 is typical.'],
+  ['max_kbps','Maximum bitrate (kbps)','number','0 for no maximum.'],
+  ['must_contain','Must contain','list','Release name must contain one of these words.'],
+  ['must_not_contain','Must not contain','list','e.g. abridged, sample, dramatized.'],
+  ['preferred_words','Preferred words','list','Raise the score, e.g. retail, chaptered.'],
+  ['preferred_narrators','Preferred narrators','list','Raise the score when the narrator matches.']]},
  indexer_options:{t:'Options',d:'Apply to every indexer, like Sonarr.',f:[
   ['minimum_age','Minimum age (minutes)','number','Usenet only. Gives new posts time to reach your Usenet provider before Bookarr grabs them.'],
   ['retention','Retention (days)','number','Usenet only. Your provider’s retention; older posts are skipped. 0 for unlimited.'],
@@ -329,6 +341,67 @@ async function testSec(sec, base){
 
 /* ---------- indexers and download clients (Sonarr style cards) ---------- */
 let SCHEMA=null, LISTS={};
+/* ---------- interactive search, manual import, problem reports ---------- */
+async function interactive(asin, kind){
+  const kinds = kind?[kind]:(ME.ebooks?['audiobook','ebook']:['audiobook']);
+  if (kinds.length>1){ modal(`<div class="mh">Search releases<button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div>
+    <div style="display:flex;gap:8px"><button class="btn" onclick="interactive(${jsq(asin)},'audiobook')">${I('headph','s')} Audiobook</button><button class="btn" onclick="interactive(${jsq(asin)},'ebook')">${I('book','s')} Ebook</button></div>`); return; }
+  const d=await api('/api/interactive',{asin,kind:kinds[0]}); if(d.error) return toast(d.error);
+  searchReleases(d.id);
+}
+async function searchReleases(id){
+  modal(`<div class="mh">Search releases<button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div><div class="empty">Searching every indexer…</div>`);
+  const d=await api(`/api/requests/${id}/search`,{}); if(d.error){ closeModal(); return toast(d.error); }
+  const rows=d.releases||[];
+  modal(`<div class="mh">Search releases <span class="hint">${rows.length} found</span><button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div>
+   ${(d.errors||[]).length?`<div class="hint" style="color:#fca5a5;margin-bottom:8px">${d.errors.map(esc).join('<br>')}</div>`:''}
+   <div style="overflow-x:auto"><table class="rel"><tr><th></th><th>Release</th><th>Indexer</th><th>Size</th><th>Peers</th><th>Age</th><th>Score</th><th></th></tr>
+   ${rows.map(c=>`<tr class="${c.rejected?'rej':''}"><td>${protoTag(c.protocol)}</td>
+     <td><div style="font-weight:600">${esc(c.release||c.title)}</div><div class="hint">${esc((c.why||[]).join(' · '))}${c.rejected?` · <b style="color:#fca5a5">${esc(c.rejected)}</b>`:''}</div></td>
+     <td>${esc(c.indexer_name||'')}</td><td style="white-space:nowrap">${esc(c.size||'')}</td>
+     <td>${c.protocol==='usenet'?esc(c.grabs??0)+' grabs':esc(c.seeders)+' seeds'}</td><td style="white-space:nowrap">${c.age_days!=null?esc(Math.round(c.age_days))+'d':''}</td>
+     <td>${esc(c.score)}</td><td>${c.rejected==='blocklisted'||String(c.rejected||'').startsWith('no ')?'':`<button class="btn sm" onclick="grab(${id},${jsq(c.key)})">${I('down','s')}</button>`}</td></tr>`).join('')
+     ||'<tr><td colspan="8" class="hint">Nothing found on any indexer.</td></tr>'}</table></div>`);
+}
+async function grab(id,key){ const d=await api(`/api/requests/${id}/pick`,{key}); if(d.error) return toast(d.error); closeModal(); toast('Grabbing it now'); route(true); }
+async function manualImport(id, path){
+  const d=await api(`/api/requests/${id}/files`+(path?'?path='+enc(path):''));
+  modal(`<div class="mh">Manual import<button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div>
+   <div class="fld"><b>Download folder (as Bookarr sees it)</b><div style="display:flex;gap:8px"><input class="f" id="mi-path" value="${esc(d.path||'')}"><button class="btn g" onclick="manualImport(${id},$('#mi-path').value)">Load</button></div></div>
+   ${d.error?`<div class="hint" style="color:#fca5a5">${esc(d.error)}</div>`:''}
+   ${(d.files||[]).length?`<div class="hint">Tick the files that are the book. They're hard linked into your library with the usual names.</div>
+     <div style="max-height:45vh;overflow:auto;margin:8px 0">${d.files.map((f,i)=>`<label style="display:flex;gap:8px;padding:4px 0"><input type="checkbox" class="mi-f" data-n="${esc(f.name)}" ${f.use?'checked':''}><span style="flex:1">${esc(f.name)}</span><span class="hint">${fmtBytes(f.size)}</span></label>`).join('')}</div>
+     <div class="mf"><span></span><button class="btn" onclick="doManualImport(${id})">Import</button></div>`:''}`);
+}
+async function doManualImport(id){
+  const files=[...document.querySelectorAll('.mi-f')].filter(x=>x.checked).map(x=>x.dataset.n);
+  const d=await api(`/api/requests/${id}/import`,{path:$('#mi-path').value,files}); if(d.error) return toast(d.error);
+  closeModal(); toast(`Imported to ${d.rel}`); route(true);
+}
+const ISSUE_TYPES=[['wrong_book','Wrong book'],['wrong_narrator','Wrong narrator or edition'],['bad_audio','Bad audio'],['missing_parts','Missing parts or chapters'],['abridged','Abridged, wanted unabridged'],['other','Something else']];
+function reportProblem(asin, kinds){
+  modal(`<div class="mh">Report a problem<button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div>
+   ${kinds.length>1?`<div class="fld"><b>Which copy</b><select id="rp-kind">${kinds.map(k=>`<option value="${k}">${k==='ebook'?'Ebook':'Audiobook'}</option>`).join('')}</select></div>`:`<input type="hidden" id="rp-kind" value="${kinds[0]}">`}
+   <div class="fld"><b>What's wrong</b><select id="rp-type">${ISSUE_TYPES.map(t=>`<option value="${t[0]}">${t[1]}</option>`).join('')}</select></div>
+   <div class="fld"><b>Details</b><textarea class="f" id="rp-msg" rows="3" maxlength="1000" placeholder="Optional: which chapter, what you hear…"></textarea></div>
+   <div class="mf"><span></span><button class="btn" onclick="sendReport(${jsq(asin)})">Send</button></div>`);
+}
+async function sendReport(asin){ const d=await api('/api/issues',{asin,kind:$('#rp-kind').value,type:$('#rp-type').value,message:$('#rp-msg').value});
+  if(d.error) return toast(d.error); closeModal(); toast('Thanks, it\'s been reported'); }
+async function pIssues(){
+  const d=await api('/api/issues'); const T=Object.fromEntries(Object.entries(d.types||{}));
+  $('#page').innerHTML=`<div class="h1">Issues</div><div class="hint" style="margin-bottom:14px">${canDo('manage')?'Problems people reported with books. Re-download blocks the copy you have and finds a better one; the old copy goes to the recycle bin.':'Problems you reported.'}</div>
+   ${d.issues.map(x=>`<div class="ri"><div class="bg" style="background-image:url(${jsq(x.cover)})"></div><a href="#/book/${esc(x.asin)}"><img class="p" ${cov(x.cover,x.title,x.author)}></a>
+     <div class="c1"><a class="tt" href="#/book/${esc(x.asin)}">${esc(x.title)}</a><div class="hint">${esc(x.author)} · ${esc(x.kind)}</div>
+       <div style="margin-top:6px"><span class="pill ${x.status==='open'?'review':'done'}">${x.status==='open'?'Open':'Resolved'}</span> <b>${esc(T[x.type]||x.type)}</b></div>
+       ${x.message?`<div style="color:#d1d5db;margin-top:4px">${esc(x.message)}</div>`:''}${x.resolution?`<div class="hint" style="margin-top:4px">${esc(x.resolved_by||'')}: ${esc(x.resolution)}</div>`:''}</div>
+     <div class="c2"><div>Reported by ${esc(x.username)}</div><div class="hint">${new Date(x.created*1000).toLocaleString()}</div></div>
+     <div class="c3">${canDo('manage')&&x.status==='open'?`<button class="btn sm" onclick="resolveIssue(${+x.id},'redownload')">${I('refresh','s')} Re-download</button><button class="btn sm g" onclick="resolveIssue(${+x.id},'resolve')">Resolve</button>`:''}</div></div>`).join('')
+     ||'<div class="empty">No problems reported.</div>'}`;
+}
+async function resolveIssue(id, action){ const note=action==='resolve'?(prompt('Note for the reporter (optional)')??null):''; if(note===null) return;
+  const d=await api(`/api/issues/${id}/resolve`,{action,note}); toast(d.error||(action==='redownload'?'Looking for a better copy':'Resolved')); route(true); }
+
 /* ---------- system: health, backups, updates ---------- */
 function fmtBytes(n){ return n>1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(0)+' KB'; }
 async function systemTab(){
@@ -513,7 +586,7 @@ async function setupNext(){
 
 /* ---------- shell ---------- */
 function shell(){
-  const nav=[['#/','discover','Discover'],['#/series','stack','Series'],['#/authors','person','Authors'],['#/requests','clock','Requests']];
+  const nav=[['#/','discover','Discover'],['#/series','stack','Series'],['#/authors','person','Authors'],['#/requests','clock','Requests'],['#/issues','block','Issues']];
   if (canDo('manage')) nav.push(['#/activity','down','Activity'],['#/wanted','eye','Wanted'],['#/blocklist','block','Blocklist']);
   if (ME.admin) nav.push(['#/users','users','Users'],['#/settings','cog','Settings']);
   $('#root').innerHTML=`<aside class="side" id="side"><a class="brand" href="#/"><img src="/static/icon-192.png" style="width:46px;height:46px">bookarr</a>
@@ -585,6 +658,9 @@ function requestControl(b, abs){
       <div class="ddm"><a onclick="doRequest('${b.asin}',['audiobook'])">${I('headph','s')} Audiobook</a><a onclick="doRequest('${b.asin}',['ebook'])">${I('book','s')} Ebook</a><a onclick="doRequest('${b.asin}',['audiobook','ebook'])">Both</a></div>`:''}</div>`);
   }
   for (const k of ['audiobook','ebook']) if (b['req_'+k] && !b['own_'+k]) parts.push(`<span class="pill ${b['req_'+k]}">${k==='ebook'?'Ebook':'Audiobook'}: ${statusWord(b['req_'+k])}</span>`);
+  if (canDo('manage')) parts.push(`<button class="btn g" title="Search releases" onclick="interactive(${jsq(b.asin)})">${I('search','s')}</button>`);
+  const owned=['audiobook','ebook'].filter(k=>b['own_'+k]);
+  if (owned.length) parts.push(`<button class="btn g" title="Report a problem" onclick='reportProblem(${jsq(b.asin)},${esc(JSON.stringify(owned))})'>⚑</button>`);
   return parts.join('');
 }
 async function doRequest(asin, kinds){
@@ -713,6 +789,8 @@ async function pRequests(){
   const acts=r=>{const b=[];
     if (canDo('manage')&&r.status==='pending') b.push(`<button class="btn sm green" onclick="act(${r.id},'approve')">${I('check','s')} Approve</button>`,`<button class="btn sm red" onclick="act(${r.id},'decline')">${I('x','s')} Decline</button>`);
     if (canDo('manage')&&['wanted','failed','review'].includes(r.status)) b.push(`<button class="btn sm g" onclick="act(${r.id},'retry')">${I('refresh','s')} Retry</button>`);
+    if (canDo('manage')&&!['pending','declined','cancelled'].includes(r.status)) b.push(`<button class="btn sm g" onclick="searchReleases(${+r.id})">${I('search','s')} Search releases</button>`);
+    if (canDo('manage')&&['failed','importing'].includes(r.status)) b.push(`<button class="btn sm g" onclick="manualImport(${+r.id})">Manual import</button>`);
     if (!['done','declined'].includes(r.status)) b.push(`<button class="btn sm g" onclick="act(${r.id},'cancel')">Cancel</button>`);
     return b.join('');};
   $('#page').innerHTML=`<div class="filters"><div class="h1" style="margin:0">Requests</div>
@@ -732,6 +810,8 @@ async function pWanted(){
   const acts=r=>{const b=[];
     if (r.status==='pending') b.push(`<button class="btn sm green" onclick="act(${r.id},'approve')">Approve</button>`);
     if (['wanted','failed','review'].includes(r.status)) b.push(`<button class="btn sm" onclick="act(${r.id},'retry')">${I('search','s')} Search now</button>`);
+    if (r.status!=='pending') b.push(`<button class="btn sm g" onclick="searchReleases(${+r.id})">Search releases</button>`);
+    if (r.status==='failed') b.push(`<button class="btn sm g" onclick="manualImport(${+r.id})">Manual import</button>`);
     b.push(`<button class="btn sm g" onclick="act(${r.id},'cancel')">Remove</button>`); return b.join('');};
   $('#page').innerHTML=`<div class="h1">Wanted</div><div style="color:var(--muted)">Requested but not in the library yet: not found yet, needing a pick, waiting for approval, or not released.</div>
    <div class="sh">Missing &amp; Upcoming</div>${d.requests.map(r=>reqItem(r,acts)).join('')||'<div class="empty">Nothing wanted.</div>'}
@@ -805,7 +885,7 @@ async function pSettings(tab){
      ${providerCards('notifications', LISTS.notifications)}<div class="hint" style="margin:10px 0">Users can add their own email, Pushover, ntfy, Telegram or Discord details under their avatar, Notifications, to hear about their own requests (turn on “Also tell the requester” on a connection).</div>`;
   else if (tab==='system' || tab==='about') body=await systemTab();
   else if (tab==='media') body=secCard('media',v.media,'saveSec');
-  else if (tab==='rules') body=secCard('rules',v.rules,'saveSec');
+  else if (tab==='rules') body=secCard('rules',v.rules,'saveSec')+secCard('profile',v.profile,'saveSec');
   else if (tab==='vip') body=`<div class="card" style="padding:18px;margin-bottom:14px"><div style="font-size:17px;font-weight:600">VIP and ratio</div>
      <div style="color:#d1d5db;margin:6px 0">VIP until <b>${esc(m.vip_until||'?')}</b> (MAM time) · ${esc(m.seedbonus??'?')} bonus points · ${esc(m.wedges??'?')} wedges · ratio <b>${esc(m.ratio??'?')}</b></div>
      <label style="display:block;margin:8px 0"><input type="checkbox" id="vod" ${v.vip.vip_on_demand?'checked':''}> Buy VIP when a requested book is only available as a VIP release</label>
@@ -840,7 +920,7 @@ async function route(refresh){
   if (refresh!==true) setBackdrop(null);
   try{
     const pages={'':pDiscover,search:pSearch,book:pBook,series:a?pSeries:pSeriesList,authors:pAuthors,author:pAuthor,requests:pRequests,
-      activity:pActivity,wanted:pWanted,blocklist:pBlocklist,users:pUsers,settings:pSettings,profile:pProfile};
+      activity:pActivity,wanted:pWanted,blocklist:pBlocklist,users:pUsers,settings:pSettings,profile:pProfile,issues:pIssues};
     await (pages[p]||pDiscover)(a);
   }catch(e){ if(ME) $('#page').innerHTML=`<div class="empty">${esc(e.message)}</div>`; }
   if (refresh!==true) window.scrollTo(0,0);

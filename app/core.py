@@ -376,10 +376,63 @@ def score(kind, book, t):
     return round(max(0.0, min(1.0, s)), 3), why
 
 
+def _words(v):
+    return [w.strip().lower() for w in (v if isinstance(v, list) else str(v or "").split(",")) if w.strip()]
+
+
+def kbps(c, book):
+    mins = (book or {}).get("minutes") or c.get("minutes") or 0
+    mb = _size_mb(c.get("size"))
+    return round(mb * 8 * 1024 / (mins * 60)) if mins and mb else None
+
+
+def profile_reason(c, book=None):
+    """Quality profile (Settings, Rules): hard requirements. None if the release passes."""
+    p = config.get("profile") or {}
+    kind = (book or {}).get("kind") or ("ebook" if c.get("filetype") in ("epub", "azw3", "mobi", "pdf", "azw") else "audiobook")
+    text = f"{c.get('release') or ''} {c.get('title') or ''}".lower()
+    allowed = _words(p.get("allowed_audio") if kind == "audiobook" else p.get("allowed_ebook"))
+    if allowed and c.get("filetype") and not any(a in c["filetype"].lower() for a in allowed):
+        return f"{c['filetype']} isn't an allowed format"
+    if allowed and not c.get("filetype"):
+        return "format unknown and only some formats are allowed"
+    if kind == "audiobook":
+        rate = kbps(c, book)
+        if rate is not None and int(p.get("min_kbps") or 0) and rate < int(p["min_kbps"]):
+            return f"about {rate} kbps, under the {p['min_kbps']} kbps minimum"
+        if rate is not None and int(p.get("max_kbps") or 0) and rate > int(p["max_kbps"]):
+            return f"about {rate} kbps, over the {p['max_kbps']} kbps maximum"
+    for w in _words(p.get("must_not_contain")):
+        if w in text:
+            return f"contains “{w}”"
+    need = _words(p.get("must_contain"))
+    if need and not any(w in text for w in need):
+        return "doesn't contain a required word"
+    return None
+
+
+def profile_bonus(c):
+    """Preferred words and narrators nudge the score up (Sonarr's preferred words)."""
+    p = config.get("profile") or {}
+    text = f"{c.get('release') or ''} {c.get('title') or ''}".lower()
+    bonus, why = 0.0, []
+    for w in _words(p.get("preferred_words")):
+        if w in text:
+            bonus += 0.03; why.append(f"preferred word “{w}”")
+    narr = " ".join(c.get("narrators") or []).lower() + " " + text
+    for n in _words(p.get("preferred_narrators")):
+        if n in narr:
+            bonus += 0.05; why.append(f"preferred narrator {n}")
+    return min(bonus, 0.15), why
+
+
 def rank(kind, book, results):
     ranked = []
     for t in results:
         sc, why = score(kind, book, t)
+        if sc > 0:
+            b, bw = profile_bonus(t)
+            sc, why = round(min(1.0, sc + b), 3), why + bw
         ranked.append({**t, "score": sc, "why": why})
     ranked.sort(key=lambda x: -x["score"])
     return ranked
@@ -486,21 +539,61 @@ def _link(src, dst):
         shutil.copy2(src, dst)
 
 
-def import_files(kind, req, content_path, host=""):
-    """Hard link the finished download into the library with the standard names. Returns rel path."""
-    src = Path(map_path(content_path, host))
-    real = src.resolve()
-    for forbidden in (CONFIG_DIR, library_dir("audiobook"), library_dir("ebook")):
+def check_source(src):
+    """A download folder must not be (or contain) Bookarr's own config or library folders."""
+    real = Path(src).resolve()
+    for forbidden in (CONFIG_DIR, library_dir("audiobook"), library_dir("ebook"), recycle_dir()):
         f = Path(forbidden).resolve()
         if real.is_relative_to(f) or f.is_relative_to(real):        # inside, or a parent of, our folders
-            raise RuntimeError(f"refusing to import from {src}: the download client reported a path inside Bookarr's own folders")
+            raise RuntimeError(f"refusing to import from {src}: that path is inside Bookarr's own folders")
+
+
+def recycle_dir():
+    return Path(config.get("media.recycle_bin") or (library_dir("audiobook").parent / ".bookarr-recycle"))
+
+
+def recycle(dest, rel):
+    """Move a book folder that's being replaced into the recycle bin (same filesystem: a rename)."""
+    target = recycle_dir() / time.strftime("%Y%m%d-%H%M%S") / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.rename(dest, target)
+    return target
+
+
+def empty_recycle(days=None):
+    days = float(days if days is not None else (config.get("media.recycle_days") or 7))
+    root = recycle_dir()
+    if not root.is_dir():
+        return 0
+    import shutil
+    n = 0
+    for d in root.iterdir():
+        if d.is_dir() and re.match(r"^\d{8}-\d{6}$", d.name) and time.time() - d.stat().st_mtime > days * 86400:
+            shutil.rmtree(d, ignore_errors=True)
+            n += 1
+    return n
+
+
+def import_files(kind, req, content_path, host="", replace=False, only=None, mapped=False):
+    """Hard link the finished download into the library with the standard names. Returns rel path.
+    replace: move the existing copy to the recycle bin first. only: relative paths of the files to use
+    (manual import). mapped: content_path is already a Bookarr path (skip remote path mappings)."""
+    src = Path(content_path if mapped else map_path(content_path, host))
+    check_source(src)
     if not src.exists():
         raise RuntimeError(f"download not found at {src}. Check Settings > Media > path mappings")
     files = [src] if src.is_file() else sorted((p for p in src.rglob("*") if p.is_file()),
                                                key=lambda p: natkey(str(p.relative_to(src))))
+    if only is not None:
+        want = {str(x) for x in only}
+        files = [p for p in files if (p.name if src.is_file() else str(p.relative_to(src))) in want]
+        if not files:
+            raise RuntimeError("none of the chosen files were found")
     dest, rel = target_dir(kind, req)
     if not dest.resolve().is_relative_to(library_dir(kind).resolve()):
         raise RuntimeError(f"refusing to import outside the library folder: {rel}")
+    if replace and dest.exists():
+        recycle(dest, rel)
     tok = dict(title=req["title"], author=clean_author(req["author"]), series=req.get("series") or "",
                seq=seqfmt(req.get("series_seq")) or "", year=req.get("year") or "",
                narrator=(req.get("torrent_narrators") or "").split(",")[0].strip())

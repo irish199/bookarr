@@ -65,10 +65,13 @@ CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, reques
     kind TEXT, event TEXT, detail TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS blocklist (tid INTEGER PRIMARY KEY, title TEXT, reason TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS release_blocklist (key TEXT PRIMARY KEY, title TEXT, indexer TEXT, reason TEXT, at REAL);
+CREATE TABLE IF NOT EXISTS issues (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER, asin TEXT, kind TEXT, title TEXT,
+    author TEXT, cover TEXT, type TEXT, message TEXT, user_id INTEGER, username TEXT, status TEXT DEFAULT 'open',
+    resolution TEXT, resolved_by TEXT, created REAL, updated REAL);
 """)
 for col, decl in (("user_id", "INTEGER"), ("series_asin", "TEXT"), ("release", "TEXT"),
                   ("torrent_narrators", "TEXT"), ("protocol", "TEXT"), ("release_key", "TEXT"), ("indexer_id", "TEXT"),
-                  ("client_id", "TEXT"), ("download_id", "TEXT")):
+                  ("client_id", "TEXT"), ("download_id", "TEXT"), ("download_path", "TEXT"), ("replace", "INTEGER DEFAULT 0")):
     try:
         db.execute(f"ALTER TABLE requests ADD COLUMN {col} {decl}")
     except sqlite3.OperationalError:
@@ -450,7 +453,11 @@ def annotate(books):
 
 # ---------------------------------------------------------------- requests
 
-def add_request(book, kind, user, by_monitor=False, force=False):
+ISSUE_TYPES = {"wrong_book": "Wrong book", "wrong_narrator": "Wrong narrator or edition", "bad_audio": "Bad audio",
+               "missing_parts": "Missing parts or chapters", "abridged": "Abridged, wanted unabridged", "other": "Something else"}
+
+
+def add_request(book, kind, user, by_monitor=False, force=False, manual=False):
     if kind not in KINDS or (kind == "ebook" and not config.get("audiobookshelf.library_ebook")):
         return None
     if q("SELECT id FROM requests WHERE asin=? AND kind=? AND status NOT IN ('cancelled','failed','declined')",
@@ -468,7 +475,9 @@ def add_request(book, kind, user, by_monitor=False, force=False):
             if used >= limit:
                 raise PermissionError(f"You've reached your limit of {limit} requests per {days} days.")
     approved = by_monitor or can(user, "auto_" + kind)
-    if not approved:
+    if manual:
+        status, detail = "review", "Interactive search: pick a release"
+    elif not approved:
         status, detail = "pending", "Waiting for approval"
     elif not released(book):
         status, detail = "upcoming", f"Comes out {book['release']}"
@@ -515,22 +524,23 @@ def block(r, cand_or_key, reason):
           c.get("indexer_name") or "", reason, time.time())
 
 
-def fit(c):
-    """Indexer options (Sonarr's Minimum Age, Retention, Maximum Size)."""
+def fit_reason(c, book=None):
+    """Indexer options (Sonarr's Minimum Age, Retention, Maximum Size). None if the release is fine."""
     o = config.get("indexer_options") or {}
     mb = core._size_mb(c.get("size"))
     if int(o.get("maximum_size") or 0) and mb > int(o["maximum_size"]):
-        return False
+        return f"bigger than {o['maximum_size']} MB"
     if c["protocol"] == "usenet" and c.get("age_days") is not None:
         if int(o.get("retention") or 0) and c["age_days"] > int(o["retention"]):
-            return False
+            return f"older than {o['retention']} days retention"
         if int(o.get("minimum_age") or 0) and c["age_days"] * 1440 < int(o["minimum_age"]):
-            return False
-    return True
+            return f"younger than {o['minimum_age']} minutes"
+    return core.profile_reason(c, book)
 
 
-def find_releases(r):
-    """Search every enabled indexer. Returns (ranked candidates, errors)."""
+def find_releases(r, keep_rejected=False):
+    """Search every enabled indexer. Returns (ranked candidates, errors). keep_rejected (interactive search)
+    also returns releases Bookarr wouldn't grab, each with a "rejected" reason."""
     book, results, errors = dict(r), [], []
     have = {p for p in ("torrent", "usenet") if clients.for_protocol(p)}
     for cfg in indexers.configured():
@@ -540,9 +550,17 @@ def find_releases(r):
         except Exception as e:
             errors.append(f"{cfg.get('name') or cfg['implementation']}: {e}")
             state["indexer_errors"][cfg["id"]] = (str(e)[:200], time.time())
-    skip = blocked()
-    results = [c for c in results if c["key"] not in skip and c["protocol"] in have and fit(c)]
-    ranked = core.rank(r["kind"], book, results)
+    skip, kept = blocked(), []
+    for c in results:
+        why = "blocklisted" if c["key"] in skip else (f"no {c['protocol']} download client" if c["protocol"] not in have else fit_reason(c, book))
+        if why:
+            c["rejected"] = why
+        if not why or keep_rejected:
+            kept.append(c)
+    ranked = core.rank(r["kind"], book, kept)
+    if keep_rejected:
+        ranked.sort(key=lambda c: (bool(c.get("rejected")), -c["score"], int(c.get("priority") or 25), -c.get("seeders", 0)))
+        return ranked, errors
     ranked.sort(key=lambda c: (-c["score"], int(c.get("priority") or 25), -c.get("seeders", 0)))
     return ranked, errors
 
@@ -694,15 +712,15 @@ def step_progress(r):
             detail=f"{(st.get('progress') or 0) * 100:.0f}% · {st.get('message') or st['state']}{extra}" +
                    (f" · {int(eta) // 60} min left" if isinstance(eta, (int, float)) and eta > 0 else ""))
         return
-    upd(r["id"], status="importing", progress=1, detail="Importing")
-    rel = core.import_files(r["kind"], r, st["path"], host=clients.host_of(ccfg))
+    upd(r["id"], status="importing", progress=1, detail="Importing", download_path=core.map_path(st["path"] or "", clients.host_of(ccfg)))
+    rel = core.import_files(r["kind"], r, st["path"], host=clients.host_of(ccfg), replace=bool(r.get("replace")))
     upd(r["id"], rel=rel, detail="Waiting for Audiobookshelf")
     iid = core.abs_attach(r["kind"], r, rel, narrators=r.get("torrent_narrators"))
     try:
         client.finished(r.get("download_id"))           # usenet: remove the job; torrents keep seeding
     except Exception as e:
         log(f"#{r['id']} {r['title']}: imported, but couldn't clean up in {client.name}: {e}")
-    upd(r["id"], status="done", abs_id=iid, progress=1, detail=f"In Audiobookshelf: {rel}")
+    upd(r["id"], status="done", abs_id=iid, progress=1, replace=0, detail=f"In Audiobookshelf: {rel}")
     hist(r, "imported", rel)
     log(f"#{r['id']} {r['title']}: imported -> {rel}")
     lib["refresh_due"] = True
@@ -741,7 +759,16 @@ def last_backup_time():
 
 
 def system_tasks(now):
-    """Scheduled backups, the daily update check and health checks (with a message when something new breaks)."""
+    """Scheduled backups, the daily update check, health checks (with a message when something new breaks)
+    and emptying the recycle bin of replaced books."""
+    if now - state.get("last_recycle", 0) > 6 * 3600:
+        state["last_recycle"] = now
+        try:
+            n = core.empty_recycle()
+            if n:
+                log(f"recycle bin: removed {n} old replaced book folder(s)")
+        except Exception as e:
+            log(f"recycle bin: {e}")
     if config.get("backup.enabled") and now - last_backup_time() > float(config.get("backup.interval_hours") or 24) * 3600:
         try:
             log(f"backup created: {system.create_backup(db)}")
@@ -885,8 +912,11 @@ EDITABLE = {
     "backup": {"enabled": _bool, "interval_hours": lambda v: max(1, _int(v)), "keep": lambda v: max(1, min(100, _int(v)))},
     "audiobookshelf": {"url": _url, "token": _str, "public_url": _url, "library_audiobook": _str, "library_ebook": _str},
     "indexer_options": {"minimum_age": _int, "retention": _int, "maximum_size": _int},
+    "profile": {"allowed_audio": _list, "allowed_ebook": _list, "min_kbps": _int, "max_kbps": _int, "must_contain": _list,
+                "must_not_contain": _list, "preferred_words": _list, "preferred_narrators": _list},
     "plex": {"enabled": _bool, "url": _url},
     "media": {"library_audiobook": _str, "library_ebook": _str, "link_mode": _str, "path_mappings": _maps,
+              "recycle_bin": _str, "recycle_days": lambda v: max(0, _int(v)),
               "folder_series": _str, "folder_standalone": _str, "file_multi": _str, "file_single": _str},
     "rules": {"auto_score": _float, "review_score": _float, "clear_match": _bool, "retry_hours": _float,
               "audio_formats": _list, "ebook_formats": _list, "language": _str, "unsat_margin": _int, "chapter_lookup": _bool,
@@ -1247,6 +1277,29 @@ class Handler(BaseHTTPRequestHandler):
                                  headers={"Content-Disposition": f'attachment; filename="{f.name}"', "Cache-Control": "no-store"})
             if p == "/api/me/notify":
                 return self.send(json.loads(user.get("notify") or "{}"))
+            if p == "/api/issues":
+                where = "" if manage else f"WHERE user_id={int(user['id'])}"
+                return self.send({"issues": q(f"SELECT * FROM issues {where} ORDER BY status='resolved', id DESC LIMIT 300"),
+                                  "types": ISSUE_TYPES})
+            if len(parts) == 4 and parts[:2] == ["api", "requests"] and parts[3] == "files" and manage:
+                rid = int(parts[2])
+                rows = q("SELECT * FROM requests WHERE id=?", rid)
+                if not rows:
+                    return self.send({"error": "not found"}, 404)
+                path = qs.get("path") or rows[0].get("download_path") or ""
+                if not path:
+                    return self.send({"path": "", "files": [], "error": "Bookarr doesn't know where this download is. Type its folder."})
+                try:
+                    core.check_source(path)
+                    src = Path(path)
+                    if not src.exists():
+                        return self.send({"path": path, "files": [], "error": "That folder doesn't exist inside the container."})
+                    found = [src] if src.is_file() else sorted((x for x in src.rglob("*") if x.is_file()), key=lambda x: core.natkey(str(x)))[:500]
+                except (RuntimeError, OSError) as e:
+                    return self.send({"path": path, "files": [], "error": str(e)})
+                exts = core.AUDIO if rows[0]["kind"] == "audiobook" else set(core.ebook_prefs())
+                return self.send({"path": path, "files": [{"name": f.name if src.is_file() else str(f.relative_to(src)),
+                                                           "size": f.stat().st_size, "use": f.suffix.lower() in exts} for f in found]})
             if p == "/api/blocklist" and manage:
                 return self.send(q("SELECT key, title, indexer, reason, at FROM release_blocklist ORDER BY at DESC"))
             if p == "/api/settings" and admin:
@@ -1280,6 +1333,92 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 4 and parts[:2] == ["api", "monitors"] and parts[3] == "delete" and can(user, "monitor"):
                 q("DELETE FROM monitors WHERE id=?", int(parts[2]))
                 return self.send({"ok": True})
+            if p == "/api/interactive" and manage:
+                asin, kind = str(body.get("asin") or ""), body.get("kind") or "audiobook"
+                book = catalog.book(asin) if ASIN_RE.match(asin) else None
+                if not book or kind not in KINDS:
+                    return self.send({"error": "unknown book"}, 400)
+                rows = q("SELECT id FROM requests WHERE asin=? AND kind=? AND status NOT IN ('cancelled','declined') ORDER BY id DESC", asin, kind)
+                rid = rows[0]["id"] if rows else add_request(book, kind, user, force=True, manual=True)
+                if not rid:
+                    return self.send({"error": "couldn't make a request for that book"}, 400)
+                return self.send({"id": rid})
+            if p == "/api/issues":
+                asin, kind, typ = str(body.get("asin") or ""), body.get("kind") or "audiobook", body.get("type")
+                book = catalog.book(asin) if ASIN_RE.match(asin) else None
+                if not book or kind not in KINDS or typ not in ISSUE_TYPES:
+                    return self.send({"error": "pick the book and what's wrong"}, 400)
+                msg = _str(body.get("message"))[:1000]
+                reqs = q("SELECT * FROM requests WHERE asin=? AND kind=? ORDER BY id DESC", asin, kind)
+                q("""INSERT INTO issues (request_id, asin, kind, title, author, cover, type, message, user_id, username, status, created, updated)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?)""", reqs[0]["id"] if reqs else None, asin, kind, book["title"], book["author"],
+                  book.get("cover"), typ, msg, user["id"], user["username"], time.time(), time.time())
+                notify.book_event("issue", {"title": book["title"], "kind": kind, "asin": asin},
+                                  f"{ISSUE_TYPES[typ]}" + (f": {msg}" if msg else ""), who=user["username"])
+                log(f"problem reported by {user['username']}: {book['title']} ({kind}): {ISSUE_TYPES[typ]}")
+                return self.send({"ok": True})
+            if len(parts) == 4 and parts[:2] == ["api", "issues"] and parts[3] == "resolve" and manage:
+                rows = q("SELECT * FROM issues WHERE id=?", int(parts[2]))
+                if not rows:
+                    return self.send({"error": "not found"}, 404)
+                iss, action, note = rows[0], body.get("action"), _str(body.get("note"))[:500]
+                if action == "redownload":
+                    reqs = q("SELECT * FROM requests WHERE asin=? AND kind=? AND status NOT IN ('cancelled','declined') ORDER BY id DESC", iss["asin"], iss["kind"])
+                    if reqs:
+                        r = reqs[0]
+                        if r.get("release_key"):
+                            block(r, r["release_key"], f"problem reported: {ISSUE_TYPES.get(iss['type'], iss['type'])}")
+                        upd(r["id"], status="searching", release_key=None, download_id=None, hash=None, progress=0, replace=1,
+                            detail="Re-downloading: a problem was reported")
+                        hist(r, "re-download", ISSUE_TYPES.get(iss["type"], ""))
+                    else:
+                        book = catalog.book(iss["asin"])
+                        rid = add_request(book, iss["kind"], user, force=True) if book else None
+                        if rid:
+                            upd(rid, replace=1)
+                    note = note or "Re-downloading a better copy"
+                q("UPDATE issues SET status='resolved', resolution=?, resolved_by=?, updated=? WHERE id=?",
+                  note or "Resolved", user["username"], time.time(), iss["id"])
+                reporter = q("SELECT * FROM users WHERE id=?", iss["user_id"])
+                if reporter and reporter[0]["id"] != user["id"]:
+                    notify.book_event("issue resolved", {"title": iss["title"], "kind": iss["kind"], "asin": iss["asin"]},
+                                      note or "Resolved", requester=reporter[0])
+                return self.send({"ok": True})
+            if len(parts) == 4 and parts[:2] == ["api", "requests"] and parts[3] in ("search", "import") and manage:
+                rows = q("SELECT * FROM requests WHERE id=?", int(parts[2]))
+                if not rows:
+                    return self.send({"error": "not found"}, 404)
+                r = rows[0]
+                if parts[3] == "search":
+                    ranked, errors = find_releases(r, keep_rejected=True)
+                    ranked = ranked[:80]
+                    fields = {"candidates": json.dumps(ranked)}
+                    if r["status"] in ("searching", "wanted", "failed", "review", "upcoming", "waiting"):
+                        fields.update(status="review", detail=f"Interactive search: {len([c for c in ranked if not c.get('rejected')])} releases")
+                    upd(r["id"], **fields)
+                    return self.send({"releases": public_row({"candidates": json.dumps(ranked)})["candidates"], "errors": errors})
+                path, files = str(body.get("path") or ""), body.get("files") or []
+                if not path or not isinstance(files, list) or not files:
+                    return self.send({"error": "choose the files to import"}, 400)
+                try:
+                    upd(r["id"], status="importing", detail="Manual import", download_path=path)
+                    rel = core.import_files(r["kind"], r, path, only=[str(f) for f in files][:500], mapped=True, replace=bool(r.get("replace")))
+                except (RuntimeError, OSError) as e:
+                    upd(r["id"], status="failed", detail=f"Manual import failed: {e}")
+                    return self.send({"error": str(e)}, 400)
+                upd(r["id"], rel=rel, detail="Waiting for Audiobookshelf")
+                hist(r, "manual import", rel)
+
+                def attach():
+                    try:
+                        iid = core.abs_attach(r["kind"], r, rel, narrators=r.get("torrent_narrators"))
+                        upd(r["id"], status="done", abs_id=iid, progress=1, replace=0, detail=f"In Audiobookshelf: {rel}")
+                        hist(r, "imported", rel)
+                        lib["refresh_due"] = True
+                    except Exception as e:
+                        upd(r["id"], status="failed", detail=f"Imported to {rel} but Audiobookshelf didn't pick it up: {e}")
+                threading.Thread(target=attach, daemon=True).start()
+                return self.send({"ok": True, "rel": rel})
             if len(parts) == 4 and parts[:2] == ["api", "requests"]:
                 rid, action = int(parts[2]), parts[3]
                 rows = q("SELECT * FROM requests WHERE id=?", rid)
@@ -1301,6 +1440,10 @@ class Handler(BaseHTTPRequestHandler):
                     key = str(body.get("key") or (f"mam:{int(body['tid'])}" if body.get("tid") else ""))
                     c = next((c for c in json.loads(r["candidates"] or "[]")
                               if (c.get("key") or (f"mam:{c['tid']}" if c.get("tid") else "")) == key), None)   # pre-1.1 rows have no key
+                    if c and (c.get("rejected") == "blocklisted" or str(c.get("rejected") or "").startswith("no ")):
+                        return self.send({"error": f"can't grab that release: {c['rejected']}"}, 400)
+                    if r["status"] == "done":
+                        upd(rid, replace=1)                 # grabbing again for a book you have: replace the old copy
                     if c and not c.get("key"):
                         mam = indexers.mam()
                         c.update(key=key, protocol="torrent", indexer=mam["id"] if mam else "", release=c.get("title"))

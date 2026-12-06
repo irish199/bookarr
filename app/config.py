@@ -51,6 +51,8 @@ DEFAULTS = {
         "library_audiobook": "/data/audiobooks",   # folders as Bookarr sees them
         "library_ebook": "/data/ebooks",
         "link_mode": "hardlink",          # hardlink (falls back to copy) or copy
+        "recycle_bin": "",                # where replaced books go; empty = a .bookarr-recycle folder next to the library
+        "recycle_days": 7,
         "path_mappings": [],              # [{"remote": "/downloads", "local": "/data/downloads"}]: qBittorrent path -> Bookarr path
         "folder_series": "{author}/{series}/{seq} - {title}",
         "folder_standalone": "{author}/{title}",
@@ -68,6 +70,16 @@ DEFAULTS = {
         "unsat_margin": 5,
         "chapter_lookup": True,
         "protocol": "torrent",            # preferred protocol: torrent, usenet, or best (highest score wins)
+    },
+    "profile": {                          # quality profile: hard rules plus preferences (empty = no rule)
+        "allowed_audio": [],              # e.g. ["m4b", "mp3"]
+        "allowed_ebook": [],              # e.g. ["epub"]
+        "min_kbps": 0,
+        "max_kbps": 0,
+        "must_contain": [],
+        "must_not_contain": [],
+        "preferred_words": [],
+        "preferred_narrators": [],
     },
     "vip": {
         "vip_on_demand": True,

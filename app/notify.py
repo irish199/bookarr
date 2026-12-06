@@ -57,7 +57,7 @@ IMPLEMENTATIONS = {
 }
 # what a user can fill in on their profile, and which connection type uses it
 USER_FIELDS = {"email": "email", "pushover_user": "pushover", "ntfy_topic": "ntfy", "telegram_chat": "telegram", "discord_id": "discord"}
-REQUESTER_EVENTS = {"approved", "declined", "available", "failed"}
+REQUESTER_EVENTS = {"approved", "declined", "available", "failed", "issue resolved"}
 
 
 def schema():
@@ -181,6 +181,7 @@ MESSAGES = {
     "failed": ("on_failed", "Failed", "{book}: {detail}"),
     "needs review": ("on_review", "Needs a pick", "{book}: {detail}"),
     "issue": ("on_issue", "Problem reported", "{who} reported a problem with {book}: {detail}"),
+    "issue resolved": (None, "Problem resolved", "Your report about {book} was looked at: {detail}"),
 }
 _recent = {}
 

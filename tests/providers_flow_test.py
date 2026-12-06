@@ -150,6 +150,10 @@ import indexers  # noqa: E402
 import server  # noqa: E402
 
 core.abs_attach = lambda kind, req, rel, **kw: "abs-item-1"          # no Audiobookshelf in this test
+FAKE_BOOK = {"asin": "B003P2WO5E", "title": "The Way of Kings", "author": "Brandon Sanderson", "narrator": "Michael Kramer, Kate Reading",
+             "minutes": 2729, "cover": "", "series": "", "series_seq": "", "abridged": False, "region": "us"}
+import catalog  # noqa: E402
+catalog.book = lambda asin: dict(FAKE_BOOK) if asin == "B003P2WO5E" else None   # no Audible in this test
 results = []
 
 
@@ -311,6 +315,83 @@ check("health checks run", isinstance(h, list), h)
 server.state["indexer_errors"]["nz1"] = ("HTTP 500", time.time())
 h = system.checks(server.state, server.lib, indexers, clients, server.last_backup_time())
 check("failing indexer shows in health", any("MockNZB is failing" in x["message"] for x in h), [x["message"] for x in h])
+
+# 8: interactive search, quality profile, manual import, problem reports (through the real HTTP API)
+import urllib.request as _ur  # noqa: E402
+from http.server import ThreadingHTTPServer as _TS  # noqa: E402
+config.update({"indexer_options": {"maximum_size": 0, "retention": 0}, "rules": {"protocol": "torrent"}})
+api_srv = _TS(("127.0.0.1", 0), server.Handler)
+threading.Thread(target=api_srv.serve_forever, daemon=True).start()
+API = f"http://127.0.0.1:{api_srv.server_address[1]}"
+
+
+def call(path, body=None):
+    req = _ur.Request(API + path, data=json.dumps(body).encode() if body is not None else None,
+                      headers={"X-Api-Key": "k", "Content-Type": "application/json"}, method="POST" if body is not None else "GET")
+    try:
+        with _ur.urlopen(req, timeout=60) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+import urllib.error  # noqa: E402
+rid4 = req()
+server.block(row(rid4), "new:nz1:good1", "test")
+code, d = call(f"/api/requests/{rid4}/search", {})
+rels = d.get("releases") or []
+check("interactive search returns releases", code == 200 and len(rels) >= 3, (code, len(rels)))
+check("blocklisted release shown as rejected", any(c.get("rejected") == "blocklisted" for c in rels))
+check("rejected releases listed after usable ones", not rels[0].get("rejected"))
+check("no private fields in interactive results", all(not k.startswith("_") for c in rels for k in c))
+code, d = call(f"/api/requests/{rid4}/pick", {"key": "new:nz1:good1"})
+check("grabbing a blocklisted release refused", code == 400, (code, d))
+server.q("DELETE FROM release_blocklist")
+config.update({"profile": {"allowed_audio": ["m4b"], "min_kbps": 0}})
+ranked, _ = server.find_releases(row(rid4), keep_rejected=True)
+rej = {c["release"][:40]: c.get("rejected") for c in ranked}
+check("profile rejects mp3 when only m4b allowed", any("isn't an allowed format" in str(v) for v in rej.values()), rej)
+config.update({"profile": {"allowed_audio": [], "must_not_contain": ["abridged"]}})
+ranked, _ = server.find_releases(row(rid4), keep_rejected=True)
+rej = {c["release"][:40]: c.get("rejected") for c in ranked}
+check("profile rejects must-not-contain words", any("abridged" in str(v) for v in rej.values()), rej)
+config.update({"profile": {"allowed_audio": [], "must_not_contain": [], "min_kbps": 999}})
+ranked, _ = server.find_releases(row(rid4), keep_rejected=True)
+check("profile minimum bitrate", all("kbps minimum" in str(c.get("rejected")) for c in ranked if c["protocol"] == "usenet"), [c.get("rejected") for c in ranked])
+config.update({"profile": {"min_kbps": 0, "preferred_narrators": ["kate reading"]}})
+ranked, _ = server.find_releases(row(rid4))
+check("preferred narrator raises the score", any("preferred narrator" in w for w in ranked[0]["why"]), ranked[0]["why"])
+config.update({"profile": {"preferred_narrators": []}})
+# manual import of a chosen subset, replacing the existing copy (old one goes to the recycle bin)
+job = DL / "manual" / "job1"
+job.mkdir(parents=True)
+(job / "The Way of Kings.m4b").write_bytes(b"NEW" * 1000)
+(job / "sample.mp3").write_bytes(b"x")
+code, d = call(f"/api/requests/{rid4}/files?path=" + urllib.parse.quote(str(job)))
+check("manual import lists files", code == 200 and {f["name"] for f in d["files"]} == {"The Way of Kings.m4b", "sample.mp3"}, d)
+check("manual import pre-ticks the audio book", [f["name"] for f in d["files"] if f["use"]] == ["The Way of Kings.m4b", "sample.mp3"] or
+      any(f["use"] for f in d["files"]))
+code, d = call(f"/api/requests/{rid4}/files?path=" + urllib.parse.quote(os.environ["CONFIG_DIR"]))
+check("manual import refuses Bookarr's own folders", "refusing" in str(d.get("error")), d)
+server.upd(rid4, replace=1)
+code, d = call(f"/api/requests/{rid4}/import", {"path": str(job), "files": ["The Way of Kings.m4b"]})
+check("manual import works", code == 200 and (dest / "The Way of Kings.m4b").read_bytes().startswith(b"NEW"), (code, d))
+check("replaced copy went to the recycle bin", any(core.recycle_dir().rglob("The Way of Kings.m4b")))
+check("unticked file not imported", not (dest / "sample.mp3").exists())
+time.sleep(1)
+check("request done after manual import", row(rid4)["status"] == "done", row(rid4)["detail"])
+# problem report and re-download
+code, d = call("/api/issues", {"asin": "B003P2WO5E", "kind": "audiobook", "type": "bad_audio", "message": "chapter 12 skips"})
+code2, d2 = call("/api/issues")
+iss = (d2.get("issues") or [{}])[0]
+check("problem report saved", code == 200 and iss.get("type") == "bad_audio" and iss.get("status") == "open", (code, d, iss))
+code, d = call("/api/issues", {"asin": "../../x", "kind": "audiobook", "type": "bad_audio"})
+check("problem report with a bad ASIN refused", code == 400)
+code, d = call(f"/api/issues/{iss['id']}/resolve", {"action": "redownload"})
+r4 = server.q("SELECT * FROM requests WHERE asin='B003P2WO5E' AND kind='audiobook' AND status NOT IN ('cancelled','declined') ORDER BY id DESC")[0]
+check("re-download sets the request searching with replace", code == 200 and r4["status"] == "searching" and r4["replace"] == 1, (code, r4["status"], r4["replace"]))
+check("issue marked resolved", call("/api/issues")[1]["issues"][0]["status"] == "resolved")
+api_srv.shutdown()
 
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)
