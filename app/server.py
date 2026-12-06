@@ -261,6 +261,13 @@ def build_library():
                           "cover": f"/img/cover/{i['id']}", "kind": "ebook" if i in own["ebook"]["items"] else "audiobook",
                           "own_audiobook": i in own["audiobook"]["items"], "own_ebook": i in own["ebook"]["items"]}
                          for i in recent]
+        # one person, two spellings? merge them before reading the author list
+        for kind in KINDS:
+            try:
+                for m in core.merge_duplicate_authors(kind):
+                    log(f"merged duplicate author in Audiobookshelf: {m}")
+            except Exception as e:
+                log(f"author merge check ({kind}): {e}")
         # authors from Audiobookshelf (with photos)
         try:
             libid = config.get("audiobookshelf.library_audiobook")
@@ -1131,7 +1138,7 @@ EDITABLE = {
     "oidc": {"enabled": _bool, "name": _str, "issuer": _url, "client_id": _str, "client_secret": str, "scopes": _str,
              "username_claim": _str, "allowed_group": _str, "admin_group": _str, "auto_create": _bool},
     "media": {"library_audiobook": _str, "library_ebook": _str, "link_mode": _str, "path_mappings": _maps,
-              "recycle_bin": _str, "recycle_days": lambda v: max(0, _int(v)), "ebook_copy_folder": _str,
+              "recycle_bin": _str, "recycle_days": lambda v: max(0, _int(v)), "ebook_copy_folder": _str, "merge_authors": _bool,
               "folder_series": _str, "folder_standalone": _str, "file_multi": _str, "file_single": _str},
     "rules": {"auto_score": _float, "review_score": _float, "clear_match": _bool, "retry_hours": _float,
               "audio_formats": _list, "ebook_formats": _list, "language": _str, "unsat_margin": _int, "chapter_lookup": _bool,

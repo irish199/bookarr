@@ -319,7 +319,11 @@ class SABnzbd(Base):
     def test(self):
         v = self._call("version").get("version", "?")
         self._call("queue", limit=1)                    # checks the API key (version doesn't need one)
-        return f"Connected to SABnzbd {v}."
+        cats = self._call("get_cats").get("categories", [])
+        missing = [self.category(k) for k in ("audiobook", "ebook") if self.category(k) not in cats]
+        warn = f" Warning: SABnzbd has no {', '.join(missing)} categor{'y' if len(missing) == 1 else 'ies'} (it has: {', '.join(c for c in cats if c != '*')}). " \
+               "Add them in SABnzbd (Config, Categories) or use an existing one here." if missing else ""
+        return f"Connected to SABnzbd {v}.{warn}"
 
     def add(self, kind, ptype, payload, name):
         if ptype != "nzb":
@@ -373,7 +377,11 @@ class NZBGet(Base):
         return d.get("result")
 
     def test(self):
-        return f"Connected to NZBGet {self._call('version')}."
+        v = self._call("version")
+        cats = [o["Value"] for o in self._call("config") or [] if re.fullmatch(r"Category\d+\.Name", o.get("Name", ""))]
+        missing = [self.category(k) for k in ("audiobook", "ebook") if cats and self.category(k) not in cats]
+        warn = f" Warning: NZBGet has no {', '.join(missing)} category (it has: {', '.join(cats)})." if missing else ""
+        return f"Connected to NZBGet {v}.{warn}"
 
     def add(self, kind, ptype, payload, name):
         if ptype != "nzb":

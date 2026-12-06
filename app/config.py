@@ -67,6 +67,7 @@ DEFAULTS = {
         "link_mode": "hardlink",          # hardlink (falls back to copy) or copy
         "recycle_bin": "",                # where replaced books go; empty = a .bookarr-recycle folder next to the library
         "recycle_days": 7,
+        "merge_authors": True,            # merge Audiobookshelf authors that differ only in case/punctuation
         "ebook_copy_folder": "",          # optional second home for ebooks (Calibre-Web, Kavita), as Bookarr sees it
         "path_mappings": [],              # [{"remote": "/downloads", "local": "/data/downloads"}]: qBittorrent path -> Bookarr path
         "folder_series": "{author}/{series}/{seq} - {title}",

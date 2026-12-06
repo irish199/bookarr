@@ -110,6 +110,8 @@ class Mock(BaseHTTPRequestHandler):
             mode = qs["mode"]
             if mode == "version":
                 return self.reply({"version": "4.9.9"})
+            if mode == "get_cats":
+                return self.reply({"categories": ["*", "audiobooks", "ebooks"]})
             if mode == "addfile":
                 nzo = f"SABnzbd_nzo_{len(SAB['jobs']) + 1}"
                 SAB["jobs"][nzo] = {"polls": 0, "fail": SAB["fail_next"], "name": qs.get("nzbname")}

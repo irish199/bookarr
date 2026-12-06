@@ -131,6 +131,11 @@ def parse(name, kind, attrs=None, book=None):
     narr = re.search(r"\((?:read|narrated|narr\.?|performed)\s+by\s+([^)]+)\)|\b(?:read|narrated)\s+by\s+([^\[\](){}-]+)", text, re.I)
     narrators = [x.strip() for x in re.split(r",|&| and ", (narr.group(1) or narr.group(2)))] if narr else []
     t = re.sub(r"\((?:read|narrated|narr\.?|performed)\s+by[^)]*\)|\b(?:read|narrated)\s+by\s+[^\[\](){}-]+", " ", text, flags=re.I)
+    # Usenet posts often carry file names and encoder notes: "... .vol003+04.PAR2 UA NMR 64 44 m", "01.mp3"
+    t = re.sub(r"\.?\bvol\d+\+\d+\b", " ", t, flags=re.I)
+    t = re.sub(r"\.(?:par2|nzb|rar|zip|r\d\d|sfv|nfo|" + "|".join(AUDIO_TYPES + EBOOK_TYPES) + r")\b", " ", t, flags=re.I)
+    t = re.sub(r"\b(?:UA|NMR|MP3|AAC|\d{2}\s\d{2}\s[msj])\b|\b\d{2,3}\s?k(?:bps)?\b", " ", t, flags=re.I)
+    t = re.sub(r"\s\d{1,3}\s*$", "", t.strip())                                    # trailing part number "01"
     t = re.sub(r"\[[^\]]*\]|\{[^}]*\}", " ", t)
     t = re.sub(r"\b(?:unabridged|retail|audiobook|ebook|" + "|".join(AUDIO_TYPES + EBOOK_TYPES) +
                r"|\d{2,3}\s?kbps|vbr|cbr)\b", " ", t, flags=re.I)
@@ -144,6 +149,11 @@ def parse(name, kind, attrs=None, book=None):
     if not title:
         parts = [p.strip() for p in re.split(r"\s+-\s+", t) if p.strip()]
         by = re.match(r"(.+?)\s+by\s+(.+)$", t, re.I)
+        if len(parts) < 2 and re.search(r"\w-\w", t):
+            # "Andy Weir-Project Hail Mary": a dash without spaces, split only if one side is the author
+            dash = [p.strip() for p in t.split("-", 1)]
+            if surname and any(surname in core.norm(p).split() and len(p.split()) <= 5 for p in dash):
+                parts = dash
         a_idx = next((i for i, p in enumerate(parts) if surname and surname in core.norm(p).split()
                       and len(p.split()) <= 5), None) if len(parts) >= 2 else None
         if a_idx is not None:

@@ -334,6 +334,9 @@ def score(kind, book, t):
         return 0, [f"language {t['lang']}"]
     title_t = norm(re.sub(r":.*$", "", book["title"]))
     ts = max(sim(title_t, t["title"]), sim(book["title"], t["title"]))
+    if t.get("release") and t.get("protocol") == "usenet" and len(title_t) > 3 and \
+            re.search(rf"(?:^| ){re.escape(title_t)}(?: |$)", norm(t["release"])):
+        ts = max(ts, 0.95)       # Usenet names wrap the title in series names and file noise; the exact title inside is enough
     a = max([sim(clean_author(book["author"]), x) for x in t["authors"]] or [0])
     if a < 0.6:
         surname = norm(clean_author(book["author"])).split(" ")[-1]
@@ -673,12 +676,47 @@ def abs_attach(kind, req, rel, wait=240, narrators=None):
                 add_chapters(iid, req.get("asin"))
             except Exception as e:
                 print(f"chapter lookup failed for {req['title']}: {e}", flush=True)
+            try:
+                for m in merge_duplicate_authors(kind):
+                    print(f"merged duplicate author {m}", flush=True)
+            except Exception as e:
+                print(f"author merge check failed: {e}", flush=True)
             return iid
         if not scanned and time.time() > deadline - wait / 2:
             abs_call("POST", f"/api/libraries/{lib}/scan", {})  # watcher missed it
             scanned = True
         time.sleep(10)
     raise RuntimeError("Audiobookshelf did not pick up the new folder")
+
+
+def author_key(name):
+    return re.sub(r"[^a-z]", "", clean_author(name or "").lower())
+
+
+def merge_duplicate_authors(kind):
+    """Audible spells some names two ways ("Andy McNab" / "Andy Mcnab"), which splits one author in two in
+    Audiobookshelf. Rename each stray spelling to the one with the most books; Audiobookshelf merges them.
+    Only names that are identical apart from case, spacing and punctuation are merged. Returns merged names."""
+    if not config.get("media.merge_authors", True):
+        return []
+    lib = config.get(f"audiobookshelf.library_{kind}")
+    if not lib:
+        return []
+    groups = {}
+    for a in abs_call("GET", f"/api/libraries/{lib}/authors")["authors"]:
+        k = author_key(a["name"])
+        if len(k) >= 4:
+            groups.setdefault(k, []).append(a)
+    merged = []
+    for g in groups.values():
+        if len(g) < 2:
+            continue
+        keep = max(g, key=lambda a: (a.get("numBooks") or 0, bool(a.get("asin")), bool(a.get("imagePath"))))
+        for a in g:
+            if a["id"] != keep["id"]:
+                abs_call("PATCH", f"/api/authors/{a['id']}", {"name": keep["name"]})
+                merged.append(f"{a['name']} -> {keep['name']}")
+    return merged
 
 
 def vip_active(u):
