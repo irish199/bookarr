@@ -20,7 +20,12 @@
 13. Screenshots in the README, new icons, dialogs close when you change page, Settings tabs scroll to the one
     you're on (phones).
 14. Fixed: books imported just before a restart could show as missing until the next library rebuild.
-15. Security: OWASP review of all of the above (Discord mention injection, manual import limited to the media
+15. Better Usenet matching: release names with dashes without spaces, file names (.par2, vol003+04, 01.mp3) and
+    encoder notes now parse cleanly, and a release that contains the exact title counts as a title match.
+16. Authors that Audiobookshelf has under two spellings differing only in case or punctuation are merged
+    automatically (Media Management, Merge duplicate authors).
+17. SABnzbd and NZBGet tests warn when a category Bookarr uses doesn't exist in the client.
+18. Security: OWASP review of all of the above (Discord mention injection, manual import limited to the media
     share, Send to Kindle rate limit, smaller limits on backup files); 106 automated checks plus the security probe in CI.
 
 ## 1.1.2 (2026-12-06)
