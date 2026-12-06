@@ -559,6 +559,15 @@ def check_source(src):
             raise RuntimeError(f"refusing to import from {src}: that path is inside Bookarr's own folders")
 
 
+def check_media_root(path):
+    """Manual import may only look inside the media share (DATA_DIR) or a remote path mapping's local folder."""
+    real = Path(path).resolve()
+    roots = [Path(os.environ.get("DATA_DIR", "/data"))] + [Path(m["local"]) for m in config.get("media.path_mappings") or [] if m.get("local")]
+    roots += [library_dir("audiobook").parent]
+    if not any(real.is_relative_to(r.resolve()) for r in roots):
+        raise RuntimeError(f"manual import only looks inside your media folders ({', '.join(str(r) for r in roots)})")
+
+
 def recycle_dir():
     return Path(config.get("media.recycle_bin") or (library_dir("audiobook").parent / ".bookarr-recycle"))
 

@@ -9,24 +9,38 @@ imports are hard links. Prefer Usenet? Add your Newznab indexers or Prowlarr, an
 
 <p align="center"><img src="app/static/icon-192.png" width="96" alt="Bookarr"></p>
 
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Discover](docs/screenshots/discover-desktop.jpg) | ![Requests](docs/screenshots/requests-desktop.jpg) |
+| ![Book page](docs/screenshots/book-desktop.jpg) | ![Calendar](docs/screenshots/calendar-desktop.jpg) |
+| ![Indexers](docs/screenshots/settings-indexers-desktop.jpg) | ![Download clients](docs/screenshots/settings-clients-desktop.jpg) |
+
+<p align="center"><img src="docs/screenshots/discover-phone.jpg" width="260" alt="Discover on a phone">&nbsp;&nbsp;<img src="docs/screenshots/book-phone.jpg" width="260" alt="Book page on a phone"></p>
+
 ## Features
 
-1. **Discover and request**: search the Audible catalogue (pick your store: US, UK, AU, CA and more), browse
-   series and authors, see what you already own in Audiobookshelf, request audiobooks, ebooks or both.
-2. **Automatic downloads**: scores MyAnonamouse releases on title, author, series number, length, format,
-   language and seeders. Clear matches are grabbed automatically; unclear ones wait in **Wanted** for you to
-   pick. Not found yet? It searches again on a schedule.
-3. **Monitoring**: follow a series or an author and new books are requested when they come out.
-4. **Clean imports**: `Author/Series/01 - Title/Title.m4b`, configurable with naming templates. Matches the
-   Audiobookshelf item to the exact book you requested, and can borrow Audible chapter markers.
-5. **Users**: local accounts and optional **Sign in with Plex** (anyone with access to your Plex server, like
-   Seerr). Per user permissions (request, auto approve audiobooks or ebooks, manage, monitor) and request limits.
-6. **MyAnonamouse friendly**: respects your unsatisfied torrent limit, keeps your seedbox IP registered, and can
-   optionally buy VIP or upload credit from the bonus store, or spend freeleech wedges. All of that is off by
-   default except VIP on demand, limited to once a day, and never retried.
-7. **Activity, history and blocklist**, Sonarr style.
-8. **Installable app** (PWA) for phones and tablets.
-9. Tiny: Python standard library only, SQLite, one container.
+1. **Discover and request**: search the Audible catalogue (pick your store: US, UK, AU, CA and more), browse series and
+   authors, see what you already own in Audiobookshelf, request audiobooks, ebooks or both.
+2. **Any indexer, any download client**, Sonarr style: MyAnonamouse, Prowlarr, Newznab and Torznab indexers;
+   qBittorrent, Transmission, Deluge, SABnzbd and NZBGet. Prowlarr can keep your indexers in sync automatically.
+3. **Automatic downloads**: releases are scored on title, author, series number, length, format, language and
+   seeders, filtered by your quality profile, and grabbed when the match is clear. RSS sync spots new releases
+   for books you're waiting on. Failed downloads are blocklisted and searched again.
+4. **Interactive search** and **manual import** when you want to choose yourself.
+5. **Monitoring and lists**: follow a series or author, or connect a Goodreads shelf, Hardcover "Want to Read" or any
+   RSS list, and new books are requested for you. A **calendar** (with an iCal feed for your phone) shows what's coming.
+6. **Clean imports**: `Author/Series/01 - Title/Title.m4b` with naming templates, hard links so torrents keep seeding,
+   exact Audiobookshelf matching and Audible chapter markers. Re-downloads keep the old copy in a recycle bin.
+7. **Users**: local accounts, Sign in with Plex and single sign-on (OpenID Connect: Authentik, Authelia, Keycloak...).
+   Per user permissions and request limits. People can **report a problem** with a book and you can re-download it.
+8. **Notifications**: Discord, ntfy, Pushover, Telegram, Gotify, email and webhooks, for you and for requesters.
+   Ebooks can go straight to a reader's **Kindle**, or into a Calibre-Web or Kavita folder.
+9. **Looks after itself**: a health page, scheduled backups with one-click restore, and an update notice.
+10. **MyAnonamouse friendly**: respects your unsatisfied limit, keeps your seedbox IP registered, and can optionally buy
+    VIP or upload credit and spend wedges (off by default except VIP on demand, once a day at most, never retried).
+11. **Installable app** (PWA) for phones and tablets. Tiny: Python standard library only, SQLite, one container.
 
 ## Requirements
 
@@ -55,6 +69,40 @@ Press **+**, pick a type, fill it in and press **Test**.
 
 **Settings, Rules, Preferred protocol** decides between a torrent and an NZB when both are good matches.
 If a download fails, Bookarr blocklists that release and searches again.
+
+### Prowlarr
+
+Either add Prowlarr as an indexer (one entry searches all your Prowlarr indexers), or let Prowlarr manage
+Bookarr's indexers: in Prowlarr go to **Settings, Apps, +, Readarr**, set the Readarr server to Bookarr's address
+and the API key to Bookarr's (Settings, System, Show). Prowlarr then adds, updates and removes them for you.
+
+## Notifications
+
+**Settings, Connect**: add Discord, ntfy, Pushover, Telegram, Gotify, email or a webhook, and pick the events
+(request needs approval, grabbed, available, failed, needs a pick, problem reported, health issue, update).
+Turn on **Also tell the requester** and people can add their own email, Pushover key, ntfy topic, Telegram chat
+or Discord id under their avatar, **Notifications**, to hear about their own requests. They can also add their
+Kindle address there for **Send to Kindle** (needs an email connection; Kindle accepts EPUB and PDF).
+
+## Lists and the calendar
+
+**Settings, Lists** connects reading lists: a Goodreads shelf (public profile), your Hardcover "Want to Read",
+or any RSS feed of books. New books are matched to Audible and requested automatically, once each.
+The **Calendar** shows releases from the series and authors you monitor and your upcoming requests; press
+**Subscribe** for a private iCal link for your phone or computer.
+
+## Single sign-on
+
+**Settings, Services, Single sign-on**: works with Authentik, Authelia, Keycloak, Pocket ID and other OpenID
+Connect providers. Set the Application URL (Settings, General), create an OAuth2/OpenID app in your provider
+with the redirect URI that **Test** shows (`https://bookarr.example.com/api/auth/oidc/callback`), then fill in the
+issuer, client id and secret. Optionally limit sign in to one group and make another group admins.
+
+## Backups, health and updates
+
+**Settings, System** shows health checks (indexers failing, clients unreachable, folders not writable, low disk
+space, MAM session problems), scheduled backups of settings and the database (download, or restore from a
+file), and whether a new version is out. Admins see a banner when something needs attention.
 
 ## Install
 
@@ -137,14 +185,16 @@ under Settings, Media Management (`/downloads` → `/data/downloads`), optionall
 
 | Tab | What's there |
 | --- | --- |
-| General | Application URL (needed for Plex sign-in behind a proxy), Audible store and fallbacks, default permissions for new users |
-| Services | Audiobookshelf and Plex |
-| Indexers | Your indexers (cards with Test) and options: minimum age, retention, maximum size |
+| General | Application URL, Audible store and fallbacks, default permissions for new users |
+| Services | Audiobookshelf, Plex sign in, single sign-on |
+| Indexers | Your indexers (cards with Test) and options: minimum age, retention, maximum size, RSS sync interval |
 | Download Clients | Your download clients (cards with Test) |
-| Media Management | Library folders, hard link or copy, remote path mappings, folder and file naming templates |
-| Rules | Preferred protocol, auto grab and review scores, clear match grabbing, retry interval, preferred formats, language, unsatisfied headroom, chapter borrowing |
-| VIP | Bonus point automation for MyAnonamouse (VIP on demand, keep topped up, upload credit to protect ratio, wedges, points floor) |
-| Logs, About | Recent log, version, library index rebuild, API key |
+| Lists | Goodreads, Hardcover and RSS reading lists |
+| Connect | Notifications |
+| Media Management | Library folders, hard link or copy, remote path mappings, naming templates, recycle bin, extra ebook folder |
+| Rules | Preferred protocol, scores, retry interval, formats, language, unsatisfied headroom, chapters, quality profile |
+| VIP | Bonus point automation for MyAnonamouse |
+| System, Logs | Health, backups and restore, updates, API key, library index; recent log |
 
 Naming tokens: `{author}` `{series}` `{seq}` `{title}` `{year}` `{narrator}`, plus `{part}` for multi file books.
 

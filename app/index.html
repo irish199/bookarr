@@ -206,6 +206,8 @@ const P={
  check:'m4.5 12.75 6 6 9-13.5', play:'M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z',
  chev:'m19.5 8.25-7.5 7.5-7.5-7.5', tag:'M9.568 3H5.25A2.25 2.25 0 0 0 3 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 0 0 5.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 0 0 9.568 3ZM6 6h.008v.008H6V6Z',
  x:'M6 18 18 6M6 6l12 12', menu:'M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5', headph:'M3 18v-6a9 9 0 0 1 18 0v6M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z',
+ cal:'M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 0 1 2.25-2.25h13.5A2.25 2.25 0 0 1 21 7.5v11.25m-18 0A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75m-18 0v-7.5A2.25 2.25 0 0 1 5.25 9h13.5A2.25 2.25 0 0 1 21 11.25v7.5',
+ flag:'M3 3v1.5M3 21v-6m0 0 2.77-.693a9 9 0 0 1 6.208.682l.108.054a9 9 0 0 0 6.086.71l3.114-.732a48.524 48.524 0 0 1-.005-10.499l-3.11.732a9 9 0 0 1-6.085-.711l-.108-.054a9 9 0 0 0-6.208-.682L3 4.5M3 15V4.5',
  refresh:'M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99',
 };
 const I=(n,c='')=>`<svg class="i ${c}" viewBox="0 0 24 24"><path d="${P[n]}"/></svg>`;
@@ -632,7 +634,7 @@ async function setupNext(){
 
 /* ---------- shell ---------- */
 function shell(){
-  const nav=[['#/','discover','Discover'],['#/series','stack','Series'],['#/authors','person','Authors'],['#/calendar','clock','Calendar'],['#/requests','clock','Requests'],['#/issues','block','Issues']];
+  const nav=[['#/','discover','Discover'],['#/series','stack','Series'],['#/authors','person','Authors'],['#/calendar','cal','Calendar'],['#/requests','clock','Requests'],['#/issues','flag','Issues']];
   if (canDo('manage')) nav.push(['#/activity','down','Activity'],['#/wanted','eye','Wanted'],['#/blocklist','block','Blocklist']);
   if (ME.admin) nav.push(['#/users','users','Users'],['#/settings','cog','Settings']);
   $('#root').innerHTML=`<aside class="side" id="side"><a class="brand" href="#/"><img src="/static/icon-192.png" style="width:46px;height:46px">bookarr</a>
@@ -967,7 +969,7 @@ async function route(refresh){
   document.querySelectorAll('.nav a').forEach(x=>x.classList.toggle('on', x.dataset.r==='#/'+p || (!p&&x.dataset.r==='#/')));
   document.querySelectorAll('.tabbar a').forEach(x=>x.classList.toggle('on', x.dataset.t===p));
   $('#side')?.classList.remove('open');
-  if (refresh!==true) setBackdrop(null);
+  if (refresh!==true){ setBackdrop(null); closeModal(); }
   try{
     const pages={'':pDiscover,search:pSearch,book:pBook,series:a?pSeries:pSeriesList,authors:pAuthors,author:pAuthor,requests:pRequests,
       activity:pActivity,wanted:pWanted,blocklist:pBlocklist,users:pUsers,settings:pSettings,profile:pProfile,issues:pIssues,calendar:pCalendar};

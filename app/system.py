@@ -78,7 +78,7 @@ def validate_backup(data):
     for n in names:
         if n not in ("config.json", "bookarr.db", "backup.json"):
             raise ValueError(f"unexpected file in backup: {n[:60]}")
-        if z.getinfo(n).file_size > 500 * 1024 * 1024:
+        if z.getinfo(n).file_size > 200 * 1024 * 1024:
             raise ValueError("backup file is too large")
     cfg, dbb = z.read("config.json"), z.read("bookarr.db")
     try:

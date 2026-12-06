@@ -966,8 +966,15 @@ def ebook_file(asin):
     return None
 
 
+KINDLE_SENDS = collections.defaultdict(list)
+
+
 def send_to_kindle(user, asin):
     from email.message import EmailMessage
+    sent = [t for t in KINDLE_SENDS[user["id"]] if time.time() - t < 86400]
+    KINDLE_SENDS[user["id"]] = sent
+    if len(sent) >= 25:
+        raise RuntimeError("that's 25 books sent to Kindle today; try again tomorrow")
     to = json.loads(user.get("notify") or "{}").get("kindle")
     conn = notify.email_connection()
     if not to:
@@ -985,6 +992,7 @@ def send_to_kindle(user, asin):
     m.add_attachment(f.read_bytes(), maintype="application", subtype="epub+zip" if f.suffix.lower() == ".epub" else "octet-stream",
                      filename=f.name)
     notify.send_email(conn, m)
+    KINDLE_SENDS[user["id"]].append(time.time())
     log(f"sent {f.name} to {user['username']}'s Kindle")
     return f.name
 
@@ -1489,7 +1497,7 @@ class Handler(BaseHTTPRequestHandler):
                                   "version": VERSION})
             if p == "/api/schema" and admin:
                 return self.send({"indexers": indexers.schema(), "download_clients": clients.schema(), "notifications": notify.schema(),
-                                  "events": notify.EVENTS})
+                                  "import_lists": lists.schema(), "events": notify.EVENTS})
             if p == "/api/system/status" and admin:
                 return self.send({"version": VERSION, "health": state["health"], "backups": system.backups(),
                                   "update": state["update"], "last_update_check": state["last_update_check"],
@@ -1524,6 +1532,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send({"path": "", "files": [], "error": "Bookarr doesn't know where this download is. Type its folder."})
                 try:
                     core.check_source(path)
+                    core.check_media_root(path)
                     src = Path(path)
                     if not src.exists():
                         return self.send({"path": path, "files": [], "error": "That folder doesn't exist inside the container."})
@@ -1634,6 +1643,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not path or not isinstance(files, list) or not files:
                     return self.send({"error": "choose the files to import"}, 400)
                 try:
+                    core.check_media_root(path)
                     upd(r["id"], status="importing", detail="Manual import", download_path=path)
                     rel = core.import_files(r["kind"], r, path, only=[str(f) for f in files][:500], mapped=True, replace=bool(r.get("replace")))
                 except (RuntimeError, OSError) as e:
@@ -1811,8 +1821,14 @@ class Handler(BaseHTTPRequestHandler):
                 clean = {}
                 for k in list(notify.USER_FIELDS) + ["kindle"]:
                     v = _str(body.get(k))[:200]
-                    if k in ("email", "kindle") and v and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
+                    if k in ("email", "kindle") and v and not re.match(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$", v):
                         return self.send({"error": f"that {'Kindle ' if k == 'kindle' else ''}email address doesn't look right"}, 400)
+                    if v and k == "discord_id" and not re.fullmatch(r"\d{5,25}", v):
+                        return self.send({"error": "a Discord user id is a long number (Discord: Settings, Advanced, Developer Mode, then right click your name, Copy User ID)"}, 400)
+                    if v and k == "telegram_chat" and not re.fullmatch(r"-?\d{3,20}", v):
+                        return self.send({"error": "a Telegram chat id is a number"}, 400)
+                    if v and k in ("pushover_user", "ntfy_topic") and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", v):
+                        return self.send({"error": f"that {'Pushover key' if k == 'pushover_user' else 'ntfy topic'} has characters it can't contain"}, 400)
                     if v:
                         clean[k] = v
                 if body.get("kindle_auto") and clean.get("kindle"):

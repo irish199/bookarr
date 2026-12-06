@@ -101,8 +101,8 @@ class Connection:
         c, impl = self.cfg, self.cfg["implementation"]
         try:
             if impl == "discord":
-                text = (f"<@{to}> " if to else "") + message
-                _post(c["webhook_url"], {"username": "Bookarr", "embeds": [{"title": title, "description": text, **({"url": link} if link else {}),
+                text = (f"<@{to}> " if to and str(to).isdigit() else "") + message
+                _post(c["webhook_url"], {"username": "Bookarr", "allowed_mentions": {"parse": [], "users": [str(to)] if to and str(to).isdigit() else []}, "embeds": [{"title": title, "description": text, **({"url": link} if link else {}),
                                                                              "color": 0x6366F1}]})
             elif impl == "ntfy":
                 topic = to or c.get("topic")

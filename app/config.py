@@ -35,6 +35,7 @@ DEFAULTS = {
     "indexers": [],
     "download_clients": [],
     "notifications": [],                  # Sonarr "Connect" list (see notify.IMPLEMENTATIONS)
+    "import_lists": [],                   # reading lists (see lists.IMPLEMENTATIONS)
     "backup": {"enabled": True, "interval_hours": 24, "keep": 7},
     "indexer_options": {
         "minimum_age": 0,                 # minutes; Usenet only, gives new posts time to propagate

@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.2.0 (2026-12-06)
+
+1. **Notifications** (Settings, Connect): Discord, ntfy, Pushover, Telegram, Gotify, email and webhooks, per event,
+   and optionally to the requester using details from their own profile.
+2. **Health page, backups and updates** (Settings, System): health checks with an admin banner, scheduled backups
+   with download and one-click restore, and a daily update check.
+3. **Interactive search**: every release from every indexer for a book, with reasons for the ones Bookarr would skip.
+4. **Manual import** for downloads that didn't import by themselves.
+5. **Report a problem**: anyone can flag a book (wrong narrator, bad audio...); re-download blocks the bad copy and
+   keeps the old files in a recycle bin.
+6. **Calendar** of releases from monitored series and authors, with a private iCal feed.
+7. **Lists**: Goodreads shelves, Hardcover "Want to Read" and RSS feeds request new books automatically.
+8. **Send to Kindle**, by button or automatically, and an optional second folder for ebooks (Calibre-Web, Kavita).
+9. **RSS sync**: reads each indexer's newest releases and grabs books you're waiting for.
+10. **Quality profile**: allowed formats, bitrate range, required and forbidden words, preferred words and narrators.
+11. **Single sign-on** with OpenID Connect (Authentik, Authelia, Keycloak...), with allowed and admin groups.
+12. **Prowlarr app sync**: add Bookarr in Prowlarr as a Readarr app and it manages your indexers.
+13. Screenshots in the README, new icons, dialogs close when you change page, Settings tabs scroll to the one
+    you're on (phones).
+14. Fixed: books imported just before a restart could show as missing until the next library rebuild.
+15. Security: OWASP review of all of the above (Discord mention injection, manual import limited to the media
+    share, Send to Kindle rate limit, smaller limits on backup files); 106 automated checks plus the security probe in CI.
+
 ## 1.1.2 (2026-12-06)
 
 1. The placeholder for books without cover art now shows the book's title and author, so you can tell

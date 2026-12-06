@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent / "app"
 TMP = Path(tempfile.mkdtemp(prefix="bookarr-test-"))
 os.environ["CONFIG_DIR"] = str(TMP / "config")
+os.environ["DATA_DIR"] = str(TMP)
 DL = TMP / "downloads"
 LIB = TMP / "library"
 for d in (DL, LIB / "audiobooks", LIB / "ebooks"):
@@ -575,6 +576,23 @@ except urllib.error.HTTPError as e:
     cb2 = e
 check("SSO allowed-group rule enforced", "isn%27t%20in%20the%20group" in cb2.headers.get("Location", "") or "group" in urllib.parse.unquote(cb2.headers.get("Location", "")))
 check("client secret masked", config.public()["oidc"]["client_secret"] == config.MASK)
+api_srv.shutdown()
+
+# 12: security regressions (OWASP review of 1.2)
+api_srv = _TS(("127.0.0.1", 0), server.Handler)
+threading.Thread(target=api_srv.serve_forever, daemon=True).start()
+API = f"http://127.0.0.1:{api_srv.server_address[1]}"
+code, d = call2("POST", "/api/me/notify", {"discord_id": "1> @everyone <"})
+check("Discord id must be a number", code == 400, (code, d))
+code, d = call2("POST", "/api/me/notify", {"telegram_chat": "@somechannel"})
+check("Telegram chat id must be a number", code == 400)
+code, d = call2("POST", "/api/me/notify", {"discord_id": "123456789012345678", "telegram_chat": "-100123"})
+check("valid ids accepted", code == 200, d)
+rid9 = req()
+code, d = call2("GET", f"/api/requests/{rid9}/files?path=/etc")
+check("manual import can't list folders outside the media share", "only looks inside" in str(d.get("error")), d)
+code, d = call2("POST", f"/api/requests/{rid9}/import", {"path": "/etc", "files": ["passwd"]})
+check("manual import can't import from outside the media share", code == 400 and "only looks inside" in str(d.get("error")), d)
 api_srv.shutdown()
 
 print(f"\n{sum(results)}/{len(results)} passed")
