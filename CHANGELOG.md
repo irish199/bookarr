@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1 (2026-12-06)
+
+1. Fixed: books Audible lists as "original recording" instead of "unabridged" (many newer and exclusive titles,
+   e.g. Bobiverse 4 onwards, Dungeon Crawler Carl, He Who Fights with Monsters) were left out of series, search and
+   author pages, so series showed fewer books than you have.
+
 ## 1.2.0 (2026-12-06)
 
 1. **Notifications** (Settings, Connect): Discord, ntfy, Pushover, Telegram, Gotify, email and webhooks, per event,

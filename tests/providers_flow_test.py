@@ -192,6 +192,11 @@ def row(rid):
     return server.q("SELECT * FROM requests WHERE id=?", rid)[0]
 
 
+# catalogue filter: Audible's newer books are "original_recording", not "unabridged" (Bobiverse 4+)
+import catalog as _cat  # noqa: E402
+check("original recordings count as books", bool(_cat.good({"author": "Dennis E. Taylor", "language": "english", "format": "original_recording"})))
+check("podcasts are still left out", not _cat.good({"author": "x", "language": "english", "format": "podcast"}))
+
 # tests of each service's Test button
 check("newznab test", "MockNZB" in indexers.get(indexers.by_id("nz1")).test())
 check("sabnzbd test", "4.9.9" in clients.get(clients.by_id("sab1")).test())

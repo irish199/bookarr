@@ -87,7 +87,12 @@ def simplify(p):
 
 def good(b):
     want = LANGS.get((core.config.get("rules.language") or "ENG").upper())
-    return b["author"] and (not want or b["language"] in (want, "")) and b["format"] in ("unabridged", "abridged")
+    # Audible marks newer and exclusive books "original_recording" rather than "unabridged" (e.g. Bobiverse 4 onwards),
+    # so allow every real book format; only podcasts and the like are left out.
+    return b["author"] and (not want or b["language"] in (want, "")) and b["format"] in BOOK_FORMATS
+
+
+BOOK_FORMATS = ("unabridged", "abridged", "original_recording", "dramatized", "dramatized_adaptation", "")
 
 
 def products(asins):
@@ -150,7 +155,7 @@ def series(series_asin):
         # "sequence" is the real book number; "sort" is only Audible's display order (anthologies and
         # companions have a sort but no number, and must not be filed as "book 7").
         return {"title": p.get("title") or "", "kids": [(r["asin"], r.get("sequence") or "", r.get("sort") or "") for r in kids]}
-    meta = _cache_list("series2:" + series_asin, 86400, fetch)
+    meta = _cache_list("series3:" + series_asin, 86400, fetch)
     books = products([k[0] for k in meta["kids"]])
     by_seq = {}
     for a, seq, sort in meta["kids"]:
