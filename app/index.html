@@ -138,7 +138,7 @@ pre{white-space:pre-wrap;font-size:12px;color:#d1d5db;max-height:420px;overflow:
 .tabbar{display:none}
 .calrow{display:flex;gap:12px;align-items:center;padding:10px 12px;border-radius:10px;background:#1f2937;box-shadow:0 0 0 1px #374151;margin-bottom:8px}
 .calrow.past{opacity:.6}.calrow img{width:56px;height:56px;border-radius:6px;object-fit:cover}.cald{width:44px;text-align:center}.cald b{display:block;font-size:22px}.cald span{font-size:12px;color:var(--muted)}
-table.rel td{vertical-align:top}table.rel tr.rej td{opacity:.55}textarea.f{width:100%;resize:vertical}
+.rlist{display:flex;flex-direction:column}.rrow{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid #374151}.rrow.rej .rmain{opacity:.55}.rmain{flex:1;min-width:0}.rname{font-weight:600;overflow-wrap:anywhere}.rrow .btn{flex-shrink:0}textarea.f{width:100%;resize:vertical}
 .banner{display:block;margin:8px 32px 0;padding:10px 14px;border-radius:8px;font-size:14px}.banner.err{background:#7f1d1d;border:1px solid #b91c1c}.banner.upd{background:#312e81;border:1px solid #4f46e5}
 .hrow{display:flex;gap:10px;align-items:baseline;padding:9px 0;border-top:1px solid #374151;flex-wrap:wrap}.hrow:first-of-type{margin-top:8px}.hrow span:last-child{color:#d1d5db}
 .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
@@ -374,13 +374,12 @@ async function searchReleases(id){
   const rows=d.releases||[];
   modal(`<div class="mh">Search releases <span class="hint">${rows.length} found</span><button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div>
    ${(d.errors||[]).length?`<div class="hint" style="color:#fca5a5;margin-bottom:8px">${d.errors.map(esc).join('<br>')}</div>`:''}
-   <div style="overflow-x:auto"><table class="rel"><tr><th></th><th>Release</th><th>Indexer</th><th>Size</th><th>Peers</th><th>Age</th><th>Score</th><th></th></tr>
-   ${rows.map(c=>`<tr class="${c.rejected?'rej':''}"><td>${protoTag(c.protocol)}</td>
-     <td><div style="font-weight:600">${esc(c.release||c.title)}</div><div class="hint">${esc((c.why||[]).join(' · '))}${c.rejected?` · <b style="color:#fca5a5">${esc(c.rejected)}</b>`:''}</div></td>
-     <td>${esc(c.indexer_name||'')}</td><td style="white-space:nowrap">${esc(c.size||'')}</td>
-     <td>${c.protocol==='usenet'?esc(c.grabs??0)+' grabs':esc(c.seeders)+' seeds'}</td><td style="white-space:nowrap">${c.age_days!=null?esc(Math.round(c.age_days))+'d':''}</td>
-     <td>${esc(c.score)}</td><td>${c.rejected==='blocklisted'||String(c.rejected||'').startsWith('no ')?'':`<button class="btn sm" onclick="grab(${id},${jsq(c.key)})">${I('down','s')}</button>`}</td></tr>`).join('')
-     ||'<tr><td colspan="8" class="hint">Nothing found on any indexer.</td></tr>'}</table></div>`);
+   <div class="rlist">${rows.map(c=>`<div class="rrow ${c.rejected?'rej':''}">
+     <div class="rmain"><div class="rname">${protoTag(c.protocol)} ${esc(c.release||c.title)}</div>
+       <div class="hint">${esc(c.indexer_name||'')} · ${esc(c.size||'?')} · ${c.protocol==='usenet'?esc(c.grabs??0)+' grabs':esc(c.seeders)+' seeds'}${c.age_days!=null?' · '+esc(Math.round(c.age_days))+' days old':''} · <b>score ${esc(c.score)}</b></div>
+       <div class="hint">${esc((c.why||[]).join(' · '))}${c.rejected?` · <b style="color:#fca5a5">${esc(c.rejected)}</b>`:''}</div></div>
+     ${c.rejected==='blocklisted'||String(c.rejected||'').startsWith('no ')?'':`<button class="btn sm" onclick="grab(${id},${jsq(c.key)})">${I('down','s')} Grab</button>`}</div>`).join('')
+     ||'<div class="hint">Nothing found on any indexer.</div>'}`);
 }
 async function grab(id,key){ const d=await api(`/api/requests/${id}/pick`,{key}); if(d.error) return toast(d.error); closeModal(); toast('Grabbing it now'); route(true); }
 async function manualImport(id, path){

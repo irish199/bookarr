@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.2 (2026-12-06)
+
+1. Fixed: in Search releases, long release names pushed the Grab button off the side of the dialog. Releases now
+   show as wrapping rows with the Grab button always visible.
+
 ## 1.2.1 (2026-12-06)
 
 1. Fixed: books Audible lists as "original recording" instead of "unabridged" (many newer and exclusive titles,
