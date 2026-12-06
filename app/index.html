@@ -136,6 +136,8 @@ pre{white-space:pre-wrap;font-size:12px;color:#d1d5db;max-height:420px;overflow:
 .login .box{background:#1f2937cc;border:1px solid #374151;border-radius:14px;padding:30px;width:min(380px,90vw);text-align:center}
 .plex{background:#e5a00d;color:#111;font-weight:600;width:100%;justify-content:center;height:42px}
 .tabbar{display:none}
+.banner{display:block;margin:8px 32px 0;padding:10px 14px;border-radius:8px;font-size:14px}.banner.err{background:#7f1d1d;border:1px solid #b91c1c}.banner.upd{background:#312e81;border:1px solid #4f46e5}
+.hrow{display:flex;gap:10px;align-items:baseline;padding:9px 0;border-top:1px solid #374151;flex-wrap:wrap}.hrow:first-of-type{margin-top:8px}.hrow span:last-child{color:#d1d5db}
 .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
 .pcard{background:#1f2937;border:1px solid #374151;border-radius:10px;padding:14px 16px;cursor:pointer;min-height:96px;transition:border-color .15s}
 .pcard:hover{border-color:#6366f1}.pcard .pt{font-size:18px;font-weight:600}.pcard .tag{font-size:11px;padding:1px 8px}
@@ -327,17 +329,74 @@ async function testSec(sec, base){
 
 /* ---------- indexers and download clients (Sonarr style cards) ---------- */
 let SCHEMA=null, LISTS={};
+/* ---------- system: health, backups, updates ---------- */
+function fmtBytes(n){ return n>1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(0)+' KB'; }
+async function systemTab(){
+  const st=await api('/api/system/status'), v=(await api('/api/settings')).settings;
+  const h=st.health||[];
+  return `<div class="card" style="padding:18px;margin-bottom:14px"><div style="display:flex;justify-content:space-between;align-items:center"><div style="font-size:17px;font-weight:600">Health</div>
+     <button class="btn g sm" onclick="api('/api/system/health-check',{}).then(()=>route(true))">${I('refresh','s')} Check now</button></div>
+     ${h.length?h.map(x=>`<div class="hrow ${x.level}"><span class="pill ${x.level==='error'?'failed':'review'}">${x.level==='error'?'Error':'Warning'}</span><b>${esc(x.source)}</b><span>${esc(x.message)}</span></div>`).join('')
+       :'<div class="hint" style="margin-top:8px">✓ No problems found.</div>'}</div>
+   <div class="card" style="padding:18px;margin-bottom:14px"><div style="font-size:17px;font-weight:600">Updates</div>
+     <div style="margin:6px 0">You're on <b>${esc(st.version)}</b>. ${st.update?`<b style="color:#fbbf24">Bookarr ${esc(st.update.version)} is available.</b> <a href="${esc(st.update.url)}" target="_blank" rel="noopener" style="color:#818cf8">Release notes</a>`:'This is the latest version.'}</div>
+     ${st.update&&st.update.notes?`<pre style="margin:8px 0">${esc(st.update.notes)}</pre><div class="hint">Unraid: Docker tab, Bookarr, “update ready”. Docker Compose: <code>docker compose pull && docker compose up -d</code>.</div>`:''}
+     <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap"><button class="btn g sm" onclick="checkUpdate()">Check for updates</button>
+       <label><input type="checkbox" id="cu" ${v.general.check_updates?'checked':''} onchange="api('/api/settings',{general:{check_updates:this.checked}}).then(()=>toast('Saved'))"> Check once a day</label>
+       <span class="hint">${st.last_update_check?'Last checked '+new Date(st.last_update_check*1000).toLocaleString():''}</span></div></div>
+   <div class="card" style="padding:18px;margin-bottom:14px"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div style="font-size:17px;font-weight:600">Backups</div>
+     <div style="display:flex;gap:8px"><button class="btn sm" onclick="makeBackup()">Back up now</button><label class="btn g sm" style="cursor:pointer">Restore…<input type="file" accept=".zip" style="display:none" onchange="restoreBackup(this.files[0])"></label></div></div>
+     <div class="hint">Settings and database (users, requests, history). Your books aren't in here; they're already in your library.</div>
+     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0">
+       <label><input type="checkbox" id="be" ${v.backup.enabled?'checked':''}> Automatic backups</label> every <input class="f" id="bi" type="number" min="1" style="width:70px" value="${v.backup.interval_hours}"> hours, keep
+       <input class="f" id="bk" type="number" min="1" style="width:70px" value="${v.backup.keep}"> <button class="btn g sm" onclick="saveBackupCfg()">Save</button></div>
+     <table><tr><th>Backup</th><th>Size</th><th>Made</th><th></th></tr>${(st.backups||[]).map(b=>`<tr><td>${esc(b.name)}</td><td>${fmtBytes(b.size)}</td><td>${new Date(b.at*1000).toLocaleString()}</td>
+       <td style="white-space:nowrap"><a class="btn g sm" href="/api/system/backup/${enc(b.name)}">Download</a> <button class="btn g sm" onclick="delBackup(${jsq(b.name)})">Delete</button></td></tr>`).join('')||'<tr><td colspan="4" class="hint">No backups yet.</td></tr>'}</table></div>
+   <div class="card" style="padding:18px;margin-bottom:14px"><div style="font-size:17px;font-weight:600">About</div><div class="facts" style="border:0;margin-top:6px">
+     <div class="f"><b>Version</b><span>${esc(st.version)}</span></div><div class="f"><b>Running since</b><span>${new Date(st.started*1000).toLocaleString()}</span></div>
+     <div class="f"><b>Library index</b><span>${st.library_built?new Date(st.library_built*1000).toLocaleString():'not built yet'}</span></div>
+     <div class="f"><b>API key</b><span>${esc(st.api_key_hint)} (in config.json; LAN only)</span></div>
+     <div class="f"><b>Project</b><span><a href="https://github.com/irish199/bookarr" target="_blank" rel="noopener" style="color:#818cf8">github.com/irish199/bookarr</a></span></div></div>
+     <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn g" onclick="api('/api/refresh',{}).then(()=>toast('Rebuilding in the background'))">${I('refresh','s')} Rebuild library index</button>
+     <button class="btn g" onclick="if(confirm('Make a new API key? Scripts using the old one will stop working.'))api('/api/settings/api-key',{}).then(()=>route(true))">New API key</button></div></div>`;
+}
+async function checkUpdate(){ const d=await api('/api/system/update-check',{}); toast(d.error||(d.update?`Bookarr ${d.update.version} is available`:'You have the latest version')); route(true); }
+async function makeBackup(){ const d=await api('/api/system/backup',{}); toast(d.error||'Backup made'); route(true); }
+async function delBackup(n){ if(!confirm(`Delete ${n}?`)) return; await api(`/api/system/backup/${enc(n)}/delete`,{}); route(true); }
+async function saveBackupCfg(){ await api('/api/settings',{backup:{enabled:$('#be').checked,interval_hours:+$('#bi').value,keep:+$('#bk').value}}); toast('Backup settings saved'); }
+async function restoreBackup(file){
+  if(!file) return;
+  if(!confirm(`Restore ${file.name}? Your current settings and database are backed up first, then Bookarr restarts with the restored ones.`)) return;
+  const buf=new Uint8Array(await file.arrayBuffer()); let bin=''; for(let i=0;i<buf.length;i+=32768) bin+=String.fromCharCode(...buf.subarray(i,i+32768));
+  const d=await api('/api/system/restore',{data:btoa(bin)});
+  if(d.error) return toast(d.error);
+  toast('Restored. Bookarr is restarting…'); setTimeout(()=>location.reload(),6000);
+}
+
+/* ---------- a user's own notification settings ---------- */
+async function pProfile(){
+  const n=await api('/api/me/notify');
+  const F=[['email','Email address','For messages when the admin has set up email.'],['pushover_user','Pushover user key',''],['ntfy_topic','ntfy topic',''],
+           ['telegram_chat','Telegram chat id',''],['discord_id','Discord user id','So the Discord message mentions you.']];
+  $('#page').innerHTML=`<div class="h1">Notifications</div><div class="hint" style="margin-bottom:14px">Get told when your requests are approved, declined, available or failed. Fill in whichever you use; the ones your admin has turned on will be used.</div>
+   <div class="card" style="padding:18px">${F.map(([k,l,h])=>`<div class="fld"><b>${l}</b><input class="f" id="nf-${k}" value="${esc(n[k]||'')}" autocomplete="off">${h?`<div class="hint">${h}</div>`:''}</div>`).join('')}
+   <button class="btn" onclick="saveProfile()">Save</button></div>`;
+}
+async function saveProfile(){ const b={}; for(const k of ['email','pushover_user','ntfy_topic','telegram_chat','discord_id']) b[k]=$('#nf-'+k).value.trim();
+  const d=await api('/api/me/notify',b); toast(d.error||'Saved'); }
+
 const LIST_META={indexers:{one:'Indexer',test:'indexer',groups:[['usenet','Usenet'],['torrent','Torrents'],['both','Usenet and torrents']]},
-  download_clients:{one:'Download Client',test:'download_client',groups:[['usenet','Usenet'],['torrent','Torrents']]}};
+  download_clients:{one:'Download Client',test:'download_client',groups:[['usenet','Usenet'],['torrent','Torrents']]},
+  notifications:{one:'Connection',test:'notification',groups:[['','Notifications']]}};
 async function loadSchema(){ if(!SCHEMA) SCHEMA=await api(SETUP?'/api/setup/schema':'/api/schema'); return SCHEMA; }
-function protoTag(p){ return p==='usenet'?'<span class="tag" style="background:#1e3a8a;border-color:#1d4ed8">Usenet</span>':p==='both'?'<span class="tag" style="background:#3b0764;border-color:#7e22ce">Usenet + Torrent</span>':'<span class="tag" style="background:#14532d;border-color:#15803d">Torrent</span>'; }
+function protoTag(p){ return !p?'':p==='usenet'?'<span class="tag" style="background:#1e3a8a;border-color:#1d4ed8">Usenet</span>':p==='both'?'<span class="tag" style="background:#3b0764;border-color:#7e22ce">Usenet + Torrent</span>':'<span class="tag" style="background:#14532d;border-color:#15803d">Torrent</span>'; }
 function providerCards(listname, items){
   const sc=SCHEMA[listname];
   return `<div class="pgrid">${items.map((x,i)=>{ const impl=sc[x.implementation]||{label:x.implementation,protocol:''};
     return `<div class="pcard" onclick="editItem('${listname}',${i})"><div class="pt">${esc(x.name)}</div>
       <div class="hint">${esc(impl.label)}</div><div class="tags" style="margin-top:8px">${protoTag(impl.protocol)}
       <span class="tag" style="${x.enabled?'background:#166534;border-color:#16a34a':''}">${x.enabled?'Enabled':'Disabled'}</span>
-      <span class="tag">Priority: ${esc(x.priority??'')}</span></div></div>`;}).join('')}
+      ${x.priority!=null?`<span class="tag">Priority: ${esc(x.priority)}</span>`:''}${listname==='notifications'?(SCHEMA.events||[]).filter(e=>x[e[0]]).map(e=>`<span class="tag">${esc(e[1])}</span>`).join(''):''}</div></div>`;}).join('')}
     <div class="pcard padd" onclick="pickImpl('${listname}')">+</div></div>`;
 }
 function modal(html){ closeModal(); const d=document.createElement('div'); d.className='modal'; d.id='modal';
@@ -346,7 +405,7 @@ function closeModal(){ $('#modal')?.remove(); }
 function pickImpl(listname){
   const sc=SCHEMA[listname], meta=LIST_META[listname];
   modal(`<div class="mh">Add ${meta.one}<button class="btn g sm" onclick="closeModal()">${I('x','s')}</button></div>
-   <div class="hint" style="margin-bottom:10px">${listname==='indexers'?'Bookarr works with any Newznab (Usenet) or Torznab (torrent) indexer, with Prowlarr, and with MyAnonamouse.':'Pick the app that does your downloading. Add one for torrents, one for Usenet, or both.'}</div>
+   <div class="hint" style="margin-bottom:10px">${listname==='indexers'?'Bookarr works with any Newznab (Usenet) or Torznab (torrent) indexer, with Prowlarr, and with MyAnonamouse.':listname==='notifications'?'Where Bookarr sends messages. Add as many as you like, each with its own events.':'Pick the app that does your downloading. Add one for torrents, one for Usenet, or both.'}</div>
    ${meta.groups.map(([p,label])=>{ const impls=Object.entries(sc).filter(([,v])=>v.protocol===p); return impls.length?`<div class="sh" style="margin:14px 0 8px">${label}</div>
      <div class="pgrid">${impls.map(([k,v])=>`<div class="pcard" onclick="editItem('${listname}',-1,${jsq(k)})"><div class="pt" style="text-align:center">${esc(v.label)}</div>${v.info?`<div class="hint">${esc(v.info)}</div>`:''}</div>`).join('')}</div>`:''; }).join('')}`);
 }
@@ -463,7 +522,9 @@ function shell(){
    <div class="main"><div class="top"><button class="ham" onclick="$('#side').classList.toggle('open')">${I('menu')}</button>
    <label class="search">${I('search','s')}<input id="q" placeholder="Search Audiobooks & Ebooks" onkeydown="if(event.key==='Enter'&&this.value.trim())location.hash='#/search/'+enc(this.value.trim())"></label>
    <img class="avatar" src="${esc(ME.thumb||'')}" onerror="this.style.visibility='hidden'" onclick="$('#um').classList.toggle('open')">
-   <div class="usermenu" id="um"><div style="padding:8px 10px;color:var(--muted)">${esc(ME.username)}${ME.admin?' · Owner':''}</div>${ME.local?`<a href="#" onclick="setPw(ME.id,ME.username);return false">Change password</a>`:''}<a href="#" onclick="logout();return false">Sign out</a></div></div>
+   <div class="usermenu" id="um"><div style="padding:8px 10px;color:var(--muted)">${esc(ME.username)}${ME.admin?' · Owner':''}</div><a href="#/profile">Notifications</a>${ME.local?`<a href="#" onclick="setPw(ME.id,ME.username);return false">Change password</a>`:''}<a href="#" onclick="logout();return false">Sign out</a></div></div>
+   ${ME.admin&&(ME.health||[]).length?`<a class="banner err" href="#/settings/system">⚠️ ${ME.health.length===1?esc(ME.health[0].message):ME.health.length+' health problems need attention'}</a>`:''}
+   ${ME.admin&&ME.update?`<a class="banner upd" href="#/settings/system">Bookarr ${esc(ME.update)} is available</a>`:''}
    <div class="page" id="page"></div></div>
    <nav class="tabbar" id="tabbar">
      <a href="#/" data-t="">${I('discover')}Discover</a>
@@ -723,8 +784,8 @@ async function savePerms(id){ await api('/api/users',{id,...readPerms('pe')}); t
 async function pSettings(tab){
   tab=tab||'general';
   const [s,c]=await Promise.all([api('/api/status'),api('/api/settings')]); const v=c.settings, m=s.mam||{}, k=s.keepalive||{};
-  const T=[['general','General'],['services','Services'],['indexers','Indexers'],['clients','Download Clients'],['media','Media Management'],['rules','Rules'],['vip','VIP'],['logs','Logs'],['about','About']];
-  await loadSchema(); LISTS={indexers:v.indexers||[], download_clients:v.download_clients||[]};
+  const T=[['general','General'],['services','Services'],['indexers','Indexers'],['clients','Download Clients'],['connect','Connect'],['media','Media Management'],['rules','Rules'],['vip','VIP'],['system','System'],['logs','Logs']];
+  await loadSchema(); LISTS={indexers:v.indexers||[], download_clients:v.download_clients||[], notifications:v.notifications||[]};
   const tabs=`<div class="tabs" style="overflow-x:auto">${T.map(t=>`<a href="#/settings/${t[0]}" class="${tab===t[0]?'on':''}" style="white-space:nowrap">${t[1]}</a>`).join('')}</div>`;
   let body='';
   if (tab==='general') body=secCard('general',v.general,'saveSec')+`<div class="card" style="padding:18px;margin-bottom:14px"><div style="font-size:17px;font-weight:600">Default permissions</div>
@@ -740,6 +801,9 @@ async function pSettings(tab){
   else if (tab==='clients') body=`<div class="sh" style="display:flex;justify-content:space-between;align-items:center">Download Clients <button class="btn g sm" onclick="testAll('download_clients')">Test all</button></div>
      ${providerCards('download_clients', LISTS.download_clients)}
      <div class="hint" style="margin:10px 0 18px">With several clients for one protocol, the enabled one with the lowest priority number is used. Torrents keep seeding after import; Usenet jobs are cleaned up when “Remove completed” is on. Remote path mappings are under Media Management.</div>`;
+  else if (tab==='connect') body=`<div class="sh" style="display:flex;justify-content:space-between;align-items:center">Connections <button class="btn g sm" onclick="testAll('notifications')">Test all</button></div>
+     ${providerCards('notifications', LISTS.notifications)}<div class="hint" style="margin:10px 0">Users can add their own email, Pushover, ntfy, Telegram or Discord details under their avatar, Notifications, to hear about their own requests (turn on “Also tell the requester” on a connection).</div>`;
+  else if (tab==='system' || tab==='about') body=await systemTab();
   else if (tab==='media') body=secCard('media',v.media,'saveSec');
   else if (tab==='rules') body=secCard('rules',v.rules,'saveSec');
   else if (tab==='vip') body=`<div class="card" style="padding:18px;margin-bottom:14px"><div style="font-size:17px;font-weight:600">VIP and ratio</div>
@@ -759,6 +823,7 @@ async function pSettings(tab){
      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn g" onclick="api('/api/refresh',{}).then(()=>toast('Rebuilding in the background'))">${I('refresh','s')} Rebuild library index</button>
      <button class="btn g" onclick="if(confirm('Make a new API key? Scripts using the old one will stop working.'))api('/api/settings/api-key',{}).then(()=>route(true))">New API key</button></div></div>`;
   $('#page').innerHTML='<div class="h1">Settings</div>'+tabs+body;
+  document.querySelector('.tabs a.on')?.scrollIntoView({block:'nearest',inline:'center'});
   if (tab==='services' && s.ready.audiobookshelf && !LIBS) testSec('audiobookshelf');
 }
 async function saveSec(sec){ const d=await api('/api/settings',readForm(sec)); if(d.error) return toast(d.error); toast(SEC[sec].t+' saved'); }
@@ -775,7 +840,7 @@ async function route(refresh){
   if (refresh!==true) setBackdrop(null);
   try{
     const pages={'':pDiscover,search:pSearch,book:pBook,series:a?pSeries:pSeriesList,authors:pAuthors,author:pAuthor,requests:pRequests,
-      activity:pActivity,wanted:pWanted,blocklist:pBlocklist,users:pUsers,settings:pSettings};
+      activity:pActivity,wanted:pWanted,blocklist:pBlocklist,users:pUsers,settings:pSettings,profile:pProfile};
     await (pages[p]||pDiscover)(a);
   }catch(e){ if(ME) $('#page').innerHTML=`<div class="empty">${esc(e.message)}</div>`; }
   if (refresh!==true) window.scrollTo(0,0);

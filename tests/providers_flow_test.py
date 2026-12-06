@@ -24,6 +24,7 @@ for d in (DL, LIB / "audiobooks", LIB / "ebooks"):
 
 NZB = b'<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file subject="x"></file></nzb>'
 SAB = {"jobs": {}, "fail_next": False, "deleted": []}
+HOOKS = []
 RESULTS = []
 
 
@@ -53,7 +54,10 @@ class Mock(BaseHTTPRequestHandler):
         self.route()
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/hook":
+            HOOKS.append((json.loads(data), self.headers.get("Authorization")))
+            return self.reply({"ok": True})
         self.route()
 
     def route(self):
@@ -134,6 +138,8 @@ BASE = f"http://127.0.0.1:{PORT}"
                   "url": BASE + "/nz", "api_path": "/api", "api_key": "NZKEY", "cat_audiobook": "3030", "cat_ebook": "7020"}],
     "download_clients": [{"id": "sab1", "implementation": "sabnzbd", "name": "SABnzbd", "enabled": True, "priority": 1,
                           "url": BASE + "/sab", "api_key": "SABKEY", "category_audiobook": "audiobooks", "remove_completed": True}],
+    "notifications": [{"id": "n1", "implementation": "webhook", "name": "Hook", "enabled": True, "url": BASE + "/hook",
+                       "token": "HOOKTOKEN", "on_available": True, "on_failed": True, "on_grab": False}],
     "rules": {"protocol": "torrent"}}))
 
 sys.path.insert(0, str(ROOT))
@@ -194,6 +200,11 @@ dest = LIB / "audiobooks" / "Brandon Sanderson" / "The Way of Kings"
 check("imported into the library", r["status"] == "done" and (dest / "The Way of Kings.m4b").exists(), r["detail"])
 check("cover imported", (dest / "cover.jpg").exists())
 check("SABnzbd job removed after import", "SABnzbd_nzo_1" in SAB["deleted"])
+
+time.sleep(1.5)
+check("webhook told about the import", any(h[0]["title"] == "Available" and "The Way of Kings" in h[0]["message"] for h in HOOKS), [h[0]["title"] for h in HOOKS])
+check("webhook got its bearer token", any(h[1] == "Bearer HOOKTOKEN" for h in HOOKS))
+check("grab not sent (switched off)", not any(h[0]["title"] == "Grabbed" for h in HOOKS))
 
 # 2: failed download handling
 rid2 = req()
@@ -266,6 +277,40 @@ for bad in (os.environ["CONFIG_DIR"], str(LIB / "audiobooks"), "/"):
         core.import_files("audiobook", dict(row(rid)), bad); check(f"import from {bad} refused", False)
     except RuntimeError as e:
         check(f"import from {bad} refused", "refusing" in str(e), str(e)[:60])
+
+# 7: backups, restore validation, health
+import io, zipfile  # noqa: E402
+import system  # noqa: E402
+name = server.system.create_backup(server.db, "manual")
+z = zipfile.ZipFile(system.backup_path(name))
+check("backup has config and database", set(z.namelist()) >= {"config.json", "bookarr.db"})
+check("backup file is owner only", oct(os.stat(system.backup_path(name)).st_mode)[-3:] == "600")
+data = system.backup_path(name).read_bytes()
+cfg, dbb = system.validate_backup(data)
+check("backup validates", b'"version"' in cfg and dbb.startswith(b"SQLite format 3"))
+for label, blob in (("not a zip", b"hello"), ("missing db", None), ("extra file", "extra")):
+    if blob is None or blob == "extra":
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zz:
+            zz.writestr("config.json", "{}")
+            if blob == "extra":
+                zz.writestr("bookarr.db", "SQLite format 3\x00")
+                zz.writestr("../../evil.sh", "x")
+        blob = buf.getvalue()
+    try:
+        system.validate_backup(blob); check(f"bad backup refused ({label})", False)
+    except ValueError:
+        check(f"bad backup refused ({label})", True)
+for bad in ("../config.json", "bookarr_backup_x.zip", "/etc/passwd"):
+    try:
+        system.backup_path(bad); check(f"backup name refused: {bad}", False)
+    except (ValueError, FileNotFoundError):
+        check(f"backup name refused: {bad}", True)
+h = system.checks(server.state, server.lib, indexers, clients, server.last_backup_time())
+check("health checks run", isinstance(h, list), h)
+server.state["indexer_errors"]["nz1"] = ("HTTP 500", time.time())
+h = system.checks(server.state, server.lib, indexers, clients, server.last_backup_time())
+check("failing indexer shows in health", any("MockNZB is failing" in x["message"] for x in h), [x["message"] for x in h])
 
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

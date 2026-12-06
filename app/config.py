@@ -21,6 +21,7 @@ DEFAULTS = {
         "app_url": "",                    # public address, e.g. https://bookarr.example.com (used for Plex sign-in)
         "audible_region": "us",           # us, uk, au, ca: catalogue used for search and metadata
         "fallback_regions": ["us", "uk"], # also tried when a book isn't found in the main store
+        "check_updates": True,            # once a day, ask GitHub for the latest release tag
     },
     "audiobookshelf": {
         "url": "",                        # how Bookarr reaches it, e.g. http://audiobookshelf:80
@@ -33,6 +34,8 @@ DEFAULTS = {
     # (see indexers.IMPLEMENTATIONS and clients.IMPLEMENTATIONS for the fields of each kind).
     "indexers": [],
     "download_clients": [],
+    "notifications": [],                  # Sonarr "Connect" list (see notify.IMPLEMENTATIONS)
+    "backup": {"enabled": True, "interval_hours": 24, "keep": 7},
     "indexer_options": {
         "minimum_age": 0,                 # minutes; Usenet only, gives new posts time to propagate
         "retention": 0,                   # days; Usenet only, 0 = unlimited
@@ -86,7 +89,8 @@ DEFAULTS = {
 }
 
 SECRETS = {"audiobookshelf.token", "api_key"}
-LIST_SECRETS = {"session", "api_key", "password"}     # secret fields inside indexers and download clients
+LIST_SECRETS = {"session", "api_key", "password", "token", "webhook_url", "app_token", "user_key", "bot_token", "client_secret"}
+LISTS = ("indexers", "download_clients", "notifications", "import_lists")      # Sonarr style lists with secret fields
 MASK = "••••••••"
 _lock = threading.Lock()
 _cache = {"mtime": None, "data": None}
@@ -233,7 +237,7 @@ def public():
             node = node.get(p, {})
         if node.get(parts[-1]):
             node[parts[-1]] = MASK
-    for item in (data.get("indexers") or []) + (data.get("download_clients") or []):
+    for item in [x for name in LISTS for x in (data.get(name) or [])]:
         for k in LIST_SECRETS:
             if item.get(k):
                 item[k] = MASK

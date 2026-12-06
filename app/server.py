@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import json
 import os
+import sys
 import secrets
 import sqlite3
 import threading
@@ -20,6 +21,10 @@ import clients
 import config
 import core
 import indexers
+import notify
+import system
+
+system.apply_staged_restore()        # a restore uploaded before the last restart is swapped in before anything opens
 import plexauth
 from version import VERSION
 
@@ -69,7 +74,7 @@ for col, decl in (("user_id", "INTEGER"), ("series_asin", "TEXT"), ("release", "
     except sqlite3.OperationalError:
         pass
 for col, decl in (("perms", "TEXT"), ("quota_limit", "INTEGER DEFAULT 0"), ("quota_days", "INTEGER DEFAULT 7"),
-                  ("password_hash", "TEXT"), ("local", "INTEGER DEFAULT 0")):
+                  ("password_hash", "TEXT"), ("local", "INTEGER DEFAULT 0"), ("notify", "TEXT"), ("ical_token", "TEXT")):
     try:
         db.execute(f"ALTER TABLE users ADD COLUMN {col} {decl}")
     except sqlite3.OperationalError:
@@ -114,7 +119,8 @@ def can(user, perm):
 
 
 log_lines = collections.deque(maxlen=300)
-state = {"mam": {}, "keepalive": {}, "clients": {}, "last_keepalive": 0, "last_user": 0}
+state = {"mam": {}, "keepalive": {}, "clients": {}, "last_keepalive": 0, "last_user": 0, "indexer_errors": {},
+         "abs_error": "", "update": None, "last_update_check": 0, "health": [], "last_health": 0, "started": time.time()}
 VIP_DEFAULTS = config.DEFAULTS["vip"]
 VIP_MIN_RATIO = 2.0   # MAM won't sell VIP below this ratio
 
@@ -205,6 +211,13 @@ def upd(rid, **kw):
 def hist(r, event, detail=""):
     q("INSERT INTO history (request_id, title, kind, event, detail, at) VALUES (?,?,?,?,?,?)",
       r["id"], r["title"], r["kind"], event, detail, time.time())
+    if event == "requested" and r.get("status") != "pending":
+        return                                    # only requests waiting for approval are worth a message
+    try:
+        requester = q("SELECT * FROM users WHERE id=?", r.get("user_id"))[0] if r.get("user_id") else None
+        notify.book_event(event, dict(r), detail, requester=requester)
+    except Exception as e:
+        log(f"notification: {e}")
 
 
 # ---------------------------------------------------------------- library index (from Audiobookshelf)
@@ -216,12 +229,14 @@ def build_library():
     lib["building"] = True
     try:
         own = {}
+        state["abs_error"] = ""
         for kind in KINDS:
             asins, pairs, items = set(), [], []
             try:
                 items = core.abs_items(kind)
             except Exception as e:
                 log(f"library {kind}: {e}")
+                state["abs_error"] = str(e)[:200]
             for it in items:
                 md = it["media"]["metadata"]
                 if md.get("asin"):
@@ -343,6 +358,12 @@ def load_library():
         data[k] = {tuple(x) for x in (data.get(k) or [])}
     lib.update(data)
     log(f"loaded saved library index from {time.strftime('%d %b %H:%M', time.localtime(lib['built']))}")
+    # Anything imported (or library changes saved) after this index was made? Rebuild it straight away,
+    # so a restart never leaves freshly imported books showing as missing.
+    newer = q("SELECT count(*) AS n FROM requests WHERE status='done' AND updated>?", lib.get("built") or 0)[0]["n"]
+    if newer:
+        lib["refresh_due"] = True
+        log(f"{newer} import(s) since the saved index: rebuilding it")
 
 
 def released(b):
@@ -515,8 +536,10 @@ def find_releases(r):
     for cfg in indexers.configured():
         try:
             results += indexers.get(cfg).search(r["kind"], book)
+            state["indexer_errors"].pop(cfg["id"], None)
         except Exception as e:
             errors.append(f"{cfg.get('name') or cfg['implementation']}: {e}")
+            state["indexer_errors"][cfg["id"]] = (str(e)[:200], time.time())
     skip = blocked()
     results = [c for c in results if c["key"] not in skip and c["protocol"] in have and fit(c)]
     ranked = core.rank(r["kind"], book, results)
@@ -712,8 +735,39 @@ def run_monitors(force_id=None):
             log(f"monitor {m['name']}: {e}")
 
 
+def last_backup_time():
+    b = system.backups()
+    return b[0]["at"] if b else 0
+
+
+def system_tasks(now):
+    """Scheduled backups, the daily update check and health checks (with a message when something new breaks)."""
+    if config.get("backup.enabled") and now - last_backup_time() > float(config.get("backup.interval_hours") or 24) * 3600:
+        try:
+            log(f"backup created: {system.create_backup(db)}")
+        except Exception as e:
+            log(f"backup failed: {e}")
+    if config.get("general.check_updates") and now - state["last_update_check"] > 86400:
+        state["last_update_check"] = now
+        try:
+            state["update"] = system.check_update(VERSION)
+            if state["update"]:
+                log(f"update available: Bookarr {state['update']['version']}")
+                notify.system_event("on_update", f"Bookarr {state['update']['version']} is available",
+                                    f"You're on {VERSION}. {state['update']['url']}", once_key="update:" + state["update"]["version"])
+        except Exception as e:
+            log(f"update check failed: {e}")
+    if now - state["last_health"] > 300:
+        state["last_health"] = now
+        state["health"] = system.checks(state, lib, indexers, clients, last_backup_time())
+        for h in state["health"]:
+            if h["level"] == "error":
+                notify.system_event("on_health", f"Bookarr: {h['source']}", h["message"], once_key="health:" + h["message"][:80])
+
+
 def housekeeping():
     now = time.time()
+    system_tasks(now)
     q("DELETE FROM sessions WHERE created<?", now - SESSION_DAYS * 86400)
     if (now - lib["built"] > DISCOVER_EVERY or lib.get("refresh_due")) and not lib["building"] and config.ready()["audiobookshelf"]:
         threading.Thread(target=build_library, daemon=True).start()
@@ -762,6 +816,8 @@ def worker():
                     {"searching": step_search, "ready": step_download}.get(r["status"], step_progress)(r)
                 except Exception as e:
                     traceback.print_exc()
+                    if r.get("client_id") and r["status"] in ("downloading", "importing") and "import" not in str(e).lower():
+                        state["clients"][r["client_id"]] = str(e)[:200]
                     if r["status"] == "importing":
                         upd(r["id"], status="failed", detail=f"Import failed: {e}")
                         hist(r, "failed", str(e))
@@ -825,7 +881,8 @@ def _list(v): return [str(x).strip() for x in (v if isinstance(v, list) else str
 def _maps(v): return [{"host": _str(m.get("host")).lower(), "remote": _str(m.get("remote")).rstrip("/"), "local": _str(m.get("local")).rstrip("/")}
                       for m in (v or []) if isinstance(m, dict) and m.get("remote") and m.get("local")]
 EDITABLE = {
-    "general": {"app_url": _url, "audible_region": _str, "fallback_regions": _list},
+    "general": {"app_url": _url, "audible_region": _str, "fallback_regions": _list, "check_updates": _bool},
+    "backup": {"enabled": _bool, "interval_hours": lambda v: max(1, _int(v)), "keep": lambda v: max(1, min(100, _int(v)))},
     "audiobookshelf": {"url": _url, "token": _str, "public_url": _url, "library_audiobook": _str, "library_ebook": _str},
     "indexer_options": {"minimum_age": _int, "retention": _int, "maximum_size": _int},
     "plex": {"enabled": _bool, "url": _url},
@@ -840,7 +897,7 @@ EDITABLE = {
 }
 
 
-LISTS = {"indexers": indexers, "download_clients": clients}
+LISTS = {"indexers": indexers, "download_clients": clients, "notifications": notify}
 
 
 def clean_item(listname, item, saved=None):
@@ -904,7 +961,7 @@ def test_service(name, body):
             return {"ok": True, "message": f"Connected. {len(libs['libraries'])} libraries found.",
                     "libraries": [{"id": l["id"], "name": l["name"], "mediaType": l["mediaType"],
                                    "folders": [f["fullPath"] for f in l["folders"]]} for l in libs["libraries"]]}
-        if name in ("indexer", "download_client"):
+        if name in ("indexer", "download_client", "notification"):
             listname = name + "s"
             cfg = clean_item(listname, body.get("item") or {})
             return {"ok": True, "message": LISTS[listname].get(cfg).test()}
@@ -962,7 +1019,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def body(self):
         n = int(self.headers.get("Content-Length") or 0)
-        if n < 0 or n > MAX_BODY:
+        limit = 60 * 1024 * 1024 if urlparse(self.path).path == "/api/system/restore" else MAX_BODY
+        if n < 0 or n > limit:
             raise ValueError("request too large")
         return json.loads(self.rfile.read(n) or b"{}")
 
@@ -1107,7 +1165,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({k: user.get(k) for k in ("id", "username", "admin")} | {"thumb": user.get("thumb") or "",
                                  "perms": sorted(perms_of(user)), "quota_limit": user.get("quota_limit") or 0,
                                  "quota_days": user.get("quota_days") or 7, "local": bool(user.get("local")),
-                                 "version": VERSION, "ebooks": bool(config.get("audiobookshelf.library_ebook"))})
+                                 "version": VERSION, "ebooks": bool(config.get("audiobookshelf.library_ebook")),
+                                 "health": [h for h in state["health"] if h["level"] == "error"] if admin else [],
+                                 "update": state["update"]["version"] if admin and state["update"] else None})
             if p == "/api/discover":
                 d = lib["discover"]
                 return self.send({k: annotate(v) for k, v in d.items()} | {"ready": bool(lib["built"]),
@@ -1171,7 +1231,22 @@ class Handler(BaseHTTPRequestHandler):
                                   "ready": config.ready(), "log": list(log_lines)[-120:], "library_built": lib["built"],
                                   "version": VERSION})
             if p == "/api/schema" and admin:
-                return self.send({"indexers": indexers.schema(), "download_clients": clients.schema()})
+                return self.send({"indexers": indexers.schema(), "download_clients": clients.schema(), "notifications": notify.schema(),
+                                  "events": notify.EVENTS})
+            if p == "/api/system/status" and admin:
+                return self.send({"version": VERSION, "health": state["health"], "backups": system.backups(),
+                                  "update": state["update"], "last_update_check": state["last_update_check"],
+                                  "started": state["started"], "library_built": lib["built"],
+                                  "api_key_hint": (config.get("api_key") or "")[:4] + "…"})
+            if p.startswith("/api/system/backup/") and admin:
+                try:
+                    f = system.backup_path(p.rsplit("/", 1)[1])
+                except (ValueError, FileNotFoundError):
+                    return self.send({"error": "not found"}, 404)
+                return self.send(f.read_bytes(), ctype="application/zip",
+                                 headers={"Content-Disposition": f'attachment; filename="{f.name}"', "Cache-Control": "no-store"})
+            if p == "/api/me/notify":
+                return self.send(json.loads(user.get("notify") or "{}"))
             if p == "/api/blocklist" and manage:
                 return self.send(q("SELECT key, title, indexer, reason, at FROM release_blocklist ORDER BY at DESC"))
             if p == "/api/settings" and admin:
@@ -1300,6 +1375,51 @@ class Handler(BaseHTTPRequestHandler):
                 if "audiobookshelf" in changes or "general" in changes:
                     lib["refresh_due"] = True
                 return self.send({"ok": True, "ready": config.ready()})
+            if p == "/api/system/backup" and admin:
+                try:
+                    name = system.create_backup(db, "manual")
+                except Exception as e:
+                    return self.send({"error": f"backup failed: {e}"}, 500)
+                log(f"backup created: {name}")
+                return self.send({"ok": True, "name": name})
+            if len(parts) == 5 and parts[:3] == ["api", "system", "backup"] and parts[4] == "delete" and admin:
+                try:
+                    system.backup_path(parts[3]).unlink()
+                except (ValueError, FileNotFoundError):
+                    return self.send({"error": "not found"}, 404)
+                return self.send({"ok": True})
+            if p == "/api/system/restore" and admin:
+                import base64
+                try:
+                    system.stage_restore(base64.b64decode(str(body.get("data") or ""), validate=True))
+                except (ValueError, base64.binascii.Error) as e:
+                    return self.send({"error": str(e)}, 400)
+                system.create_backup(db, "prerestore")
+                log(f"restore uploaded by {user['username']}: restarting to apply it")
+                threading.Timer(1.0, restart).start()
+                return self.send({"ok": True})
+            if p == "/api/system/update-check" and admin:
+                state["last_update_check"] = 0
+                try:
+                    state["update"] = system.check_update(VERSION)
+                    state["last_update_check"] = time.time()
+                except Exception as e:
+                    return self.send({"error": f"couldn't check: {e}"}, 502)
+                return self.send({"update": state["update"]})
+            if p == "/api/system/health-check" and admin:
+                state["last_health"] = 0
+                state["health"] = system.checks(state, lib, indexers, clients, last_backup_time())
+                return self.send({"health": state["health"]})
+            if p == "/api/me/notify":
+                clean = {}
+                for k in notify.USER_FIELDS:
+                    v = _str(body.get(k))[:200]
+                    if k == "email" and v and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
+                        return self.send({"error": "that email address doesn't look right"}, 400)
+                    if v:
+                        clean[k] = v
+                q("UPDATE users SET notify=? WHERE id=?", json.dumps(clean), user["id"])
+                return self.send({"ok": True})
             if p.startswith("/api/settings/test/") and admin:
                 return self.send(test_service(p.rsplit("/", 1)[1], body))
             if p == "/api/settings/api-key" and admin:
@@ -1404,7 +1524,18 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
 
+def restart():
+    """Replace this process with a fresh one (used after a restore). The container keeps running."""
+    log("restarting")
+    try:
+        db.close()
+    except Exception:
+        pass
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
 def main():
+    notify.set_logger(log)
     config.load()   # creates or migrates the settings file and the API key
     load_library()
     threading.Thread(target=worker, daemon=True).start()
